@@ -5,7 +5,7 @@
 
 #include <ranges>
 #include <algorithm>
-#include <base/hex.h>
+#include <Common/Hex.h>
 
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnArray.h>
@@ -13,7 +13,6 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Interpreters/SpatialRTreeJoin.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnLowCardinality.h>
@@ -1037,7 +1036,7 @@ public:
         WebAssembly::WasmModule::Config module_cfg_,
         StopToken stop_token_,
         std::optional<String> init_function_name_ = std::nullopt)
-        : Base(limit, getLogger("WasmCompartmentPool"))
+        : Base(limit, getLogger("WasmCompartmentPool"), /* pool_outlives_query_ = */ false)
         , wasm_module(std::move(wasm_module_))
         , module_cfg(std::move(module_cfg_))
         , stop_token(std::move(stop_token_))

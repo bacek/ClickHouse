@@ -62,7 +62,7 @@ public:
     bool supportParallelJoin() const override { return true; }
 
     void initialize(const Block & left_sample_block) override;
-    bool addBlockToJoin(const Block & block, bool check_limits) override;
+    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
     void checkTypesOfKeys(const Block & /*block*/) const override {}
 
     /// Bulk-load the R-tree from pending_entries once all right-side data is ingested.

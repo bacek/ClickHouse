@@ -400,7 +400,7 @@ void SpatialRTreeJoin::initialize(const Block & left_sample_block)
     left_sample = left_sample_block.cloneEmpty();
 }
 
-bool SpatialRTreeJoin::addBlockToJoin(const Block & block, bool /*check_limits*/)
+bool SpatialRTreeJoin::addBlockToJoin(const Block & block, size_t /*num_rows*/, JoinBuildContext /*context*/)
 {
     const IColumn & geom_col = *block.getByName(right_geom_col).column;
     const size_t n = block.rows();
