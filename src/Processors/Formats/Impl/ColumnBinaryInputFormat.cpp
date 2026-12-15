@@ -283,9 +283,9 @@ Chunk ColumnBinaryInputFormat::read()
         region_start = region_end;
     }
 
-    if (in->eof())
-        eof_ = true;
-
+    /// No look-ahead for end of input here: on a pipe that stays open between frames (an
+    /// executable_pool UDF) `eof()` blocks until the peer writes the next frame, which it
+    /// only does after receiving the next request. A clean EOF is detected by the next read().
     return Chunk(std::move(result), num_rows);
 }
 
