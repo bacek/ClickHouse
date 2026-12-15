@@ -219,6 +219,14 @@ public:
     /// Returns true if an overload with the exact argument-type signature exists.
     bool hasOverload(const String & function_name, const DataTypes & arg_types) const;
 
+    /// Returns true if a call of `function_name` with `arg_types` goes to a scalar WASM function.
+    ///
+    /// A WASM function may share its name with a built-in that matches it only in another letter
+    /// case, such as `st_length` and the case-insensitive alias `ST_Length` (see
+    /// `checkCanBeRegistered`). Such a name takes only the calls an overload accepts; the other
+    /// calls belong to the built-in, which is how both can take WKB and native geometry under one name.
+    bool takesCall(const String & function_name, const DataTypes & arg_types) const;
+
     /// Returns all registered WASM functions with their metadata for introspection (e.g. system.functions).
     VectorWithMemoryTracking<RegisteredFunction> getAllFunctions() const;
 

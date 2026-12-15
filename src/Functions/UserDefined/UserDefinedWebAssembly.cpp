@@ -38,6 +38,7 @@
 
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/FunctionFactory.h>
 
 #include <Formats/FormatFactory.h>
 #include <Formats/formatBlock.h>
@@ -2777,6 +2778,33 @@ bool UserDefinedWebAssemblyFunctionFactory::hasOverload(const String & function_
         if (typesMatchOverload(arg_types, entry.original_arg_types))
             return true;
     return false;
+}
+
+bool UserDefinedWebAssemblyFunctionFactory::takesCall(const String & function_name, const DataTypes & arg_types) const
+{
+    const bool shares_built_in_name = FunctionFactory::instance().hasNameOrAlias(function_name)
+        || (AggregateFunctionFactory::instance().hasNameOrAlias(function_name) && !ownsAggregateName(function_name));
+
+    std::shared_lock lock(registry_mutex);
+    auto it = registry.find(function_name);
+    if (it == registry.end() || it->second.empty() || it->second.front().is_aggregate)
+        return false;
+    if (!shares_built_in_name)
+        return true;
+
+    /// The overload resolver's rule: only an ABI that keeps LowCardinality sees it, the others get the
+    /// arguments materialized.
+    return std::ranges::any_of(it->second, [&](const RegistryEntry & entry)
+    {
+        if (!entry.function->useDefaultImplementationForLowCardinalityColumns())
+            return typesMatchOverload(arg_types, entry.function->getArguments(), /*allow_low_cardinality_relaxation=*/ true);
+
+        DataTypes materialized_types;
+        materialized_types.reserve(arg_types.size());
+        for (const auto & type : arg_types)
+            materialized_types.push_back(recursiveRemoveLowCardinality(type));
+        return typesMatchOverload(materialized_types, entry.function->getArguments());
+    });
 }
 
 std::shared_ptr<UserDefinedWebAssemblyFunction> UserDefinedWebAssemblyFunctionFactory::getFunction(const String & function_name) const

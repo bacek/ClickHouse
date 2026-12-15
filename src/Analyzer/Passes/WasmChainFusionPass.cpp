@@ -34,7 +34,11 @@ std::shared_ptr<UserDefinedWebAssemblyFunction> tryGetWasmFunction(const Functio
 {
     if (!fn || !fn->isResolved())
         return nullptr;
-    return UserDefinedWebAssemblyFunctionFactory::instance().getFunction(fn->getFunctionName());
+    /// A call that fell through to a built-in sharing the name is not a WASM call.
+    auto & factory = UserDefinedWebAssemblyFunctionFactory::instance();
+    if (!factory.takesCall(fn->getFunctionName(), fn->getArgumentTypes()))
+        return nullptr;
+    return factory.getFunction(fn->getFunctionName());
 }
 
 /// Returns true when the module exports clickhouse_can_chain_execute.

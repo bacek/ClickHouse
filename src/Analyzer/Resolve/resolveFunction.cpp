@@ -3302,7 +3302,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 function_node.resolveAsAggregateFunction(std::move(aggregate_function));
                 return result_projection_names;
             }
-            function = UserDefinedWebAssemblyFunctionFactory::instance().get(function_name, scope.context);
+            /// Otherwise the call belongs to the built-in that shares the name, resolved below.
+            if (UserDefinedWebAssemblyFunctionFactory::instance().takesCall(function_name, argument_types))
+                function = UserDefinedWebAssemblyFunctionFactory::instance().get(function_name, scope.context);
         }
     }
 

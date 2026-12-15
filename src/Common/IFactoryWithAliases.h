@@ -117,6 +117,13 @@ public:
         return getMap().contains(name) || getCaseInsensitiveMap().contains(name) || isAlias(name);
     }
 
+    /// Whether `name` is registered in exactly this spelling, rather than matching a case-insensitive
+    /// name or alias that is registered in another letter case.
+    [[nodiscard]] bool hasExactNameOrAlias(const String & name) const
+    {
+        return getMap().contains(name) || aliases.contains(name);
+    }
+
     /// Return the canonical name (the name used in registration) if it's different from `name`.
     [[nodiscard]] const String & getCanonicalNameIfAny(const String & name) const
     {

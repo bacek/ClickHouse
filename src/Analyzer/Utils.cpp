@@ -1135,9 +1135,14 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         if (name == "exists")
             return;
 
-        /// A user defined function, executable or WebAssembly, is not in `FunctionFactory`.
-        /// It cannot have the name of a function from there, so the order of the lookups does not matter.
-        auto function = FunctionFactory::instance().tryGet(name, context);
+        /// A WebAssembly function can share its name with a case-insensitive built-in, and takes the
+        /// call before it when an overload accepts the arguments. An executable one cannot share a name.
+        FunctionOverloadResolverPtr function;
+        if (UserDefinedWebAssemblyFunctionFactory::instance().takesCall(name, function_node->getArgumentTypes()))
+            function = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(name, context);
+
+        if (!function)
+            function = FunctionFactory::instance().tryGet(name, context);
 
         if (!function)
         {
@@ -1150,9 +1155,6 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
 
             function = UserDefinedExecutableFunctionFactory::tryGet(name, context, std::move(parameters));
         }
-
-        if (!function)
-            function = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(name, context);
 
         /// Throws the exception about an unknown function.
         if (!function)

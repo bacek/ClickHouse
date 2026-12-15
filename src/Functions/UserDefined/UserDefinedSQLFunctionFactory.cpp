@@ -199,16 +199,28 @@ static void validateSQLFunctionShape(const IAST & function)
     }
 }
 
+/// Whether `function_name` is taken by a function of `factory`. A WASM function may take a name that
+/// a built-in matches only in another letter case, such as `st_length` for the case-insensitive alias
+/// `ST_Length`: the built-in keeps its exact spelling and the calls that no WASM overload accepts (see
+/// `UserDefinedWebAssemblyFunctionFactory::takesCall`).
+template <typename Factory>
+static bool isBuiltInName(const Factory & factory, const String & function_name, bool is_wasm)
+{
+    return is_wasm ? factory.hasExactNameOrAlias(function_name) : factory.hasNameOrAlias(function_name);
+}
+
 /// Checks that a specified function can be registered, throws an exception if not.
 static void checkCanBeRegistered(const ContextPtr & context, const String & function_name, const IAST & create_function_query, bool throw_if_exists)
 {
-    if (FunctionFactory::instance().hasNameOrAlias(function_name))
+    const bool is_wasm = typeid_cast<const ASTCreateWasmFunctionQuery *>(&create_function_query) != nullptr;
+
+    if (isBuiltInName(FunctionFactory::instance(), function_name, is_wasm))
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The function '{}' already exists", function_name);
 
     /// A WASM UDF with is_aggregate=1 is also registered in AggregateFunctionFactory, under a
     /// creator that resolves the function by name on every call. That registration outlives DROP
     /// FUNCTION, so a name the WASM factory owns must not block re-creating the function.
-    if (AggregateFunctionFactory::instance().hasNameOrAlias(function_name)
+    if (isBuiltInName(AggregateFunctionFactory::instance(), function_name, is_wasm)
         && !UserDefinedWebAssemblyFunctionFactory::instance().ownsAggregateName(function_name))
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The aggregate function '{}' already exists", function_name);
 
@@ -236,15 +248,17 @@ static void checkCanBeRegistered(const ContextPtr & context, const String & func
 
 static void checkCanBeUnregistered(const ContextPtr & context, const String & function_name)
 {
-    if (FunctionFactory::instance().hasNameOrAlias(function_name))
+    /// A name that a built-in matches only in another letter case is not the built-in's to keep: it can
+    /// belong to a WASM function, or to nothing, which `DROP FUNCTION IF EXISTS` must accept.
+    if (FunctionFactory::instance().hasExactNameOrAlias(function_name))
         throw Exception(ErrorCodes::CANNOT_DROP_FUNCTION, "Cannot drop system function '{}'", function_name);
 
     /// AggregateFunctionFactory check: skip if the name belongs to a WASM user-defined aggregate
     /// function (dual-registered there but living in the WASM factory). ownsAggregateName() rather
     /// than has(), because the aggregate registration stays behind after the function is dropped.
-    if ((AggregateFunctionFactory::instance().hasNameOrAlias(function_name)
+    if ((AggregateFunctionFactory::instance().hasExactNameOrAlias(function_name)
             && !UserDefinedWebAssemblyFunctionFactory::instance().ownsAggregateName(function_name))
-        || WindowFunctionFactory::instance().hasNameOrAlias(function_name))
+        || WindowFunctionFactory::instance().hasExactNameOrAlias(function_name))
         throw Exception(ErrorCodes::CANNOT_DROP_FUNCTION, "Cannot drop system function '{}'", function_name);
 
     if (UserDefinedExecutableFunctionFactory::instance().has(function_name, context)) // NOLINT(readability-static-accessed-through-instance)

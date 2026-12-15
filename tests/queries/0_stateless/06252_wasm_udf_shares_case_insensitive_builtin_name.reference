@@ -1,0 +1,12 @@
+-- the exact spelling of a built-in stays taken
+-- another letter case is free, for a scalar function and an aggregate function
+-- the WASM function takes the calls it has an overload for
+294	294	1	0
+-- the built-in takes the others
+5	5
+MULTIPOLYGON(((1 1,1 0,0 0,0 1,1 1)))
+0	0	MULTIPOLYGON(((0 0,1 1,1 0,0 0)))
+1	0	MULTIPOLYGON(((0 0,1 1,1 0,0 0)))
+-- drop and create again
+5
+294
