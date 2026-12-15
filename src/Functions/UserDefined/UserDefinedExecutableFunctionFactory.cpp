@@ -226,10 +226,15 @@ public:
         size_t argument_size = arguments.size();
         auto arguments_copy = arguments;
 
+        /// ColumnBinary carries constness on the wire (COL_IS_CONST), so a constant argument
+        /// crosses the pipe as one row instead of being repeated for every row of the block.
+        const bool keep_constants = coordinator_configuration.format == "ColumnBinary";
+
         for (size_t i = 0; i < argument_size; ++i)
         {
             auto & column_with_type = arguments_copy[i];
-            column_with_type.column = column_with_type.column->convertToFullColumnIfConst();
+            if (!keep_constants)
+                column_with_type.column = column_with_type.column->convertToFullColumnIfConst();
 
             const auto & argument = configuration.arguments[i];
             column_with_type.name = argument.name;
