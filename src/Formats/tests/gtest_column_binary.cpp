@@ -82,7 +82,7 @@ ColumnPtr makeConstArrayColumn(const ColumnPtr & data_col, const std::vector<UIn
 
 TEST(ColumnBinary, UInt64RoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeUInt64>()};
+    DataTypes types = {make_intrusive<DataTypeUInt64>()};
     auto col = ColumnUInt64::create();
     auto & d = col->getData();
     d.push_back(100ULL); d.push_back(200ULL); d.push_back(300ULL);
@@ -111,7 +111,7 @@ TEST(ColumnBinary, UInt64RoundTrip)
 
 TEST(ColumnBinary, Int32RoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeInt32>()};
+    DataTypes types = {make_intrusive<DataTypeInt32>()};
     auto col = ColumnInt32::create();
     auto & d = col->getData();
     d.push_back(-1); d.push_back(0); d.push_back(42); d.push_back(-100);
@@ -141,7 +141,7 @@ TEST(ColumnBinary, Int32RoundTrip)
 
 TEST(ColumnBinary, Float64RoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeFloat64>()};
+    DataTypes types = {make_intrusive<DataTypeFloat64>()};
     auto col = ColumnFloat64::create();
     auto & d = col->getData();
     d.push_back(1.5); d.push_back(-2.5); d.push_back(0.0); d.push_back(3.75);
@@ -171,7 +171,7 @@ TEST(ColumnBinary, Float64RoundTrip)
 
 TEST(ColumnBinary, StringRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeString>()};
+    DataTypes types = {make_intrusive<DataTypeString>()};
     auto col = ColumnString::create();
     col->insertData("hello", 5);
     col->insertData("world", 5);
@@ -201,7 +201,7 @@ TEST(ColumnBinary, StringRoundTrip)
 
 TEST(ColumnBinary, ConstColumnRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeInt32>()};
+    DataTypes types = {make_intrusive<DataTypeInt32>()};
     auto inner_col = ColumnInt32::create();
     inner_col->insert(42);
     auto inner_ptr = ColumnPtr(std::move(inner_col));
@@ -233,8 +233,8 @@ TEST(ColumnBinary, ConstColumnRoundTrip)
 
 TEST(ColumnBinary, NullableRoundTrip)
 {
-    auto nested_type = std::make_shared<DataTypeInt64>();
-    DataTypes types = {std::make_shared<DataTypeNullable>(nested_type)};
+    auto nested_type = make_intrusive<DataTypeInt64>();
+    DataTypes types = {make_intrusive<DataTypeNullable>(nested_type)};
     auto col = ColumnNullable::create(
         ColumnInt64::create(),
         ColumnUInt8::create());
@@ -272,7 +272,7 @@ TEST(ColumnBinary, NullableRoundTrip)
 
 TEST(ColumnBinary, ArrayRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())};
+    DataTypes types = {make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())};
     auto data_col = makeColUInt64({1, 2, 3, 4, 5, 6});
     auto col = makeArrayColumn(data_col, {1, 3, 6});
     Block header;
@@ -308,8 +308,8 @@ TEST(ColumnBinary, ArrayRoundTrip)
 
 TEST(ColumnBinary, TupleRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeTuple>(
-        DataTypes{std::make_shared<DataTypeUInt32>(), std::make_shared<DataTypeString>()})};
+    DataTypes types = {make_intrusive<DataTypeTuple>(
+        DataTypes{make_intrusive<DataTypeUInt32>(), make_intrusive<DataTypeString>()})};
     auto col_u32 = ColumnUInt32::create();
     col_u32->getData().push_back(10);
     col_u32->getData().push_back(20);
@@ -355,9 +355,9 @@ TEST(ColumnBinary, TupleRoundTrip)
 TEST(ColumnBinary, MultiColumnRoundTrip)
 {
     DataTypes types = {
-        std::make_shared<DataTypeInt32>(),
-        std::make_shared<DataTypeFloat64>(),
-        std::make_shared<DataTypeString>()
+        make_intrusive<DataTypeInt32>(),
+        make_intrusive<DataTypeFloat64>(),
+        make_intrusive<DataTypeString>()
     };
     Block header;
     {
@@ -413,8 +413,8 @@ TEST(ColumnBinary, MultiColumnRoundTrip)
 TEST(ColumnBinary, ConstMultiColumnRoundTrip)
 {
     DataTypes types = {
-        std::make_shared<DataTypeInt64>(),
-        std::make_shared<DataTypeString>()
+        make_intrusive<DataTypeInt64>(),
+        make_intrusive<DataTypeString>()
     };
     Block header;
     {
@@ -458,8 +458,8 @@ TEST(ColumnBinary, ConstMultiColumnRoundTrip)
 TEST(ColumnBinary, UInt8UInt16RoundTrip)
 {
     DataTypes types = {
-        std::make_shared<DataTypeUInt8>(),
-        std::make_shared<DataTypeUInt16>()
+        make_intrusive<DataTypeUInt8>(),
+        make_intrusive<DataTypeUInt16>()
     };
     Block header;
     {
@@ -503,7 +503,7 @@ TEST(ColumnBinary, UInt8UInt16RoundTrip)
 
 TEST(ColumnBinary, Float32RoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeFloat32>()};
+    DataTypes types = {make_intrusive<DataTypeFloat32>()};
     auto col = ColumnFloat32::create();
     col->getData().push_back(1.5f);
     col->getData().push_back(-2.5f);
@@ -534,8 +534,8 @@ TEST(ColumnBinary, Float32RoundTrip)
 TEST(ColumnBinary, Int8Int16RoundTrip)
 {
     DataTypes types = {
-        std::make_shared<DataTypeInt8>(),
-        std::make_shared<DataTypeInt16>()
+        make_intrusive<DataTypeInt8>(),
+        make_intrusive<DataTypeInt16>()
     };
     Block header;
     {
@@ -579,7 +579,7 @@ TEST(ColumnBinary, Int8Int16RoundTrip)
 
 TEST(ColumnBinary, UInt32RoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeUInt32>()};
+    DataTypes types = {make_intrusive<DataTypeUInt32>()};
     auto col = ColumnUInt32::create();
     col->getData().push_back(0);
     col->getData().push_back(1);
@@ -609,7 +609,7 @@ TEST(ColumnBinary, UInt32RoundTrip)
 
 TEST(ColumnBinary, Int64RoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeInt64>()};
+    DataTypes types = {make_intrusive<DataTypeInt64>()};
     auto col = ColumnInt64::create();
     col->getData().push_back(-9223372036854775807LL);
     col->getData().push_back(0LL);
@@ -639,7 +639,7 @@ TEST(ColumnBinary, Int64RoundTrip)
 
 TEST(ColumnBinary, ConstStringRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeString>()};
+    DataTypes types = {make_intrusive<DataTypeString>()};
     auto inner = ColumnString::create();
     inner->insertData("constant", 8);
     auto inner_ptr = ColumnPtr(std::move(inner));
@@ -668,8 +668,8 @@ TEST(ColumnBinary, ConstStringRoundTrip)
 
 TEST(ColumnBinary, ConstNullableRoundTrip)
 {
-    auto nested_type = std::make_shared<DataTypeInt32>();
-    DataTypes types = {std::make_shared<DataTypeNullable>(nested_type)};
+    auto nested_type = make_intrusive<DataTypeInt32>();
+    DataTypes types = {make_intrusive<DataTypeNullable>(nested_type)};
     auto nested_col = ColumnInt32::create();
     nested_col->insert(42);
     auto null_map = ColumnUInt8::create();
@@ -705,7 +705,7 @@ TEST(ColumnBinary, ConstNullableRoundTrip)
 
 TEST(ColumnBinary, ArrayOfUInt64RoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())};
+    DataTypes types = {make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())};
     auto data_col = makeColUInt64({10, 20, 30, 40, 50});
     auto col = makeArrayColumn(data_col, {1, 3, 4, 5});
     Block header;
@@ -741,11 +741,11 @@ TEST(ColumnBinary, ArrayOfUInt64RoundTrip)
 
 TEST(ColumnBinary, TupleOfThreeRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeTuple>(
+    DataTypes types = {make_intrusive<DataTypeTuple>(
         DataTypes{
-            std::make_shared<DataTypeUInt32>(),
-            std::make_shared<DataTypeString>(),
-            std::make_shared<DataTypeFloat64>()
+            make_intrusive<DataTypeUInt32>(),
+            make_intrusive<DataTypeString>(),
+            make_intrusive<DataTypeFloat64>()
         })};
     auto col_u32 = ColumnUInt32::create();
     col_u32->getData().push_back(1);
@@ -795,7 +795,7 @@ TEST(ColumnBinary, TupleOfThreeRoundTrip)
 
 TEST(ColumnBinary, ConstArrayRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())};
+    DataTypes types = {make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())};
     auto data_col = makeColUInt64({1, 2, 3});
     auto col = makeConstArrayColumn(data_col, {3}, 2);
     Block header;
@@ -828,7 +828,7 @@ TEST(ColumnBinary, ConstArrayRoundTrip)
 
 TEST(ColumnBinary, EmptyStringsRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeString>()};
+    DataTypes types = {make_intrusive<DataTypeString>()};
     auto col = ColumnString::create();
     col->insertData("", 0);
     col->insertData("", 0);
@@ -859,8 +859,8 @@ TEST(ColumnBinary, EmptyStringsRoundTrip)
 TEST(ColumnBinary, SingleRowRoundTrip)
 {
     DataTypes types = {
-        std::make_shared<DataTypeUInt64>(),
-        std::make_shared<DataTypeString>()
+        make_intrusive<DataTypeUInt64>(),
+        make_intrusive<DataTypeString>()
     };
     Block header;
     {
@@ -896,8 +896,8 @@ TEST(ColumnBinary, SingleRowRoundTrip)
 
 TEST(ColumnBinary, NullableAllNullsRoundTrip)
 {
-    auto nested_type = std::make_shared<DataTypeInt32>();
-    DataTypes types = {std::make_shared<DataTypeNullable>(nested_type)};
+    auto nested_type = make_intrusive<DataTypeInt32>();
+    DataTypes types = {make_intrusive<DataTypeNullable>(nested_type)};
     auto col = ColumnNullable::create(
         ColumnInt32::create(),
         ColumnUInt8::create());
@@ -933,8 +933,8 @@ TEST(ColumnBinary, NullableAllNullsRoundTrip)
 
 TEST(ColumnBinary, NullableNoNullsRoundTrip)
 {
-    auto nested_type = std::make_shared<DataTypeInt32>();
-    DataTypes types = {std::make_shared<DataTypeNullable>(nested_type)};
+    auto nested_type = make_intrusive<DataTypeInt32>();
+    DataTypes types = {make_intrusive<DataTypeNullable>(nested_type)};
     auto col = ColumnNullable::create(
         ColumnInt32::create(),
         ColumnUInt8::create());
@@ -972,7 +972,7 @@ TEST(ColumnBinary, NullableNoNullsRoundTrip)
 
 TEST(ColumnBinary, UInt8RoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeUInt8>()};
+    DataTypes types = {make_intrusive<DataTypeUInt8>()};
     auto col = ColumnUInt8::create();
     col->getData().push_back(static_cast<UInt8>(0));
     col->getData().push_back(static_cast<UInt8>(127));
@@ -1002,7 +1002,7 @@ TEST(ColumnBinary, UInt8RoundTrip)
 
 TEST(ColumnBinary, UInt64MinMaxRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeUInt64>()};
+    DataTypes types = {make_intrusive<DataTypeUInt64>()};
     auto col = ColumnUInt64::create();
     col->getData().push_back(0);
     col->getData().push_back(1);
@@ -1032,7 +1032,7 @@ TEST(ColumnBinary, UInt64MinMaxRoundTrip)
 
 TEST(ColumnBinary, Int8RoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeInt8>()};
+    DataTypes types = {make_intrusive<DataTypeInt8>()};
     auto col = ColumnInt8::create();
     col->getData().push_back(static_cast<Int8>(-128));
     col->getData().push_back(static_cast<Int8>(0));
@@ -1062,7 +1062,7 @@ TEST(ColumnBinary, Int8RoundTrip)
 
 TEST(ColumnBinary, Int16RoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeInt16>()};
+    DataTypes types = {make_intrusive<DataTypeInt16>()};
     auto col = ColumnInt16::create();
     col->getData().push_back(static_cast<Int16>(-32768));
     col->getData().push_back(static_cast<Int16>(0));
@@ -1092,7 +1092,7 @@ TEST(ColumnBinary, Int16RoundTrip)
 
 TEST(ColumnBinary, UInt16RoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeUInt16>()};
+    DataTypes types = {make_intrusive<DataTypeUInt16>()};
     auto col = ColumnUInt16::create();
     col->getData().push_back(static_cast<UInt16>(0));
     col->getData().push_back(static_cast<UInt16>(32767));
@@ -1122,7 +1122,7 @@ TEST(ColumnBinary, UInt16RoundTrip)
 
 TEST(ColumnBinary, Int32MinMaxRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeInt32>()};
+    DataTypes types = {make_intrusive<DataTypeInt32>()};
     auto col = ColumnInt32::create();
     col->getData().push_back(static_cast<Int32>(-2147483648));
     col->getData().push_back(0);
@@ -1155,7 +1155,7 @@ TEST(ColumnBinary, Int32MinMaxRoundTrip)
 // because writePrefix() read header_->rows() instead of the actual chunk size.
 TEST(ColumnBinary, SchemaOnlyHeaderRoundTrip)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
 
     Block schema;
     schema.insert(ColumnWithTypeAndName{type->createColumn(), type, "col0"});
@@ -1191,7 +1191,7 @@ TEST(ColumnBinary, SchemaOnlyHeaderRoundTrip)
 
 TEST(ColumnBinary, LargeRowCountRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeUInt64>()};
+    DataTypes types = {make_intrusive<DataTypeUInt64>()};
     auto col = ColumnUInt64::create();
     for (UInt64 i = 0; i < 1000; ++i)
         col->getData().push_back(i * i);
@@ -1219,7 +1219,7 @@ TEST(ColumnBinary, LargeRowCountRoundTrip)
 
 TEST(ColumnBinary, ArrayWithEmptyElementRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())};
+    DataTypes types = {make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())};
     // 3 rows: [1, 2], [], [3]
     auto data_col = makeColUInt64({1, 2, 3});
     auto col = makeArrayColumn(data_col, {2, 2, 3});
@@ -1253,11 +1253,11 @@ TEST(ColumnBinary, ArrayWithEmptyElementRoundTrip)
 
 TEST(ColumnBinary, ArrayTupleRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeArray>(
-        std::make_shared<DataTypeTuple>(
+    DataTypes types = {make_intrusive<DataTypeArray>(
+        make_intrusive<DataTypeTuple>(
             DataTypes{
-                std::make_shared<DataTypeUInt64>(),
-                std::make_shared<DataTypeFloat64>()
+                make_intrusive<DataTypeUInt64>(),
+                make_intrusive<DataTypeFloat64>()
             }))};
 
     // 2 rows: row 0 has 2 tuples, row 1 has 1 tuple
@@ -1343,7 +1343,7 @@ TEST(ColumnBinary, FrameValidatorRejectsDataOffsetInsideHeader)
     std::memcpy(frame.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
     Block header;
-    header.insert(ColumnWithTypeAndName{ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "col0"});
+    header.insert(ColumnWithTypeAndName{ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "col0"});
 
     ReadBufferFromString rb{frame};
     ColumnBinaryInputFormat input(rb, header, RowInputFormatParams{}, FormatSettings{});
@@ -1370,10 +1370,10 @@ TEST(ColumnBinary, FrameValidatorRejectsNullOffsetInsideHeader)
     desc.data_size = 8;
     std::memcpy(frame.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto nested_type = std::make_shared<DataTypeUInt64>();
+    auto nested_type = make_intrusive<DataTypeUInt64>();
     auto col = ColumnNullable::create(ColumnUInt64::create(), ColumnUInt8::create());
     Block header;
-    header.insert(ColumnWithTypeAndName{std::move(col), std::make_shared<DataTypeNullable>(nested_type), "col0"});
+    header.insert(ColumnWithTypeAndName{std::move(col), make_intrusive<DataTypeNullable>(nested_type), "col0"});
 
     ReadBufferFromString rb{frame};
     ColumnBinaryInputFormat input(rb, header, RowInputFormatParams{}, FormatSettings{});
@@ -1415,11 +1415,11 @@ TEST(ColumnBinary, FrameValidatorRejectsCrossColumnNullOffset)
     desc1.data_size = 8;
     std::memcpy(frame.data() + FRAME_HEADER_BYTES + COL_DESC_BYTES, &desc1, COL_DESC_BYTES);
 
-    auto uint64_type = std::make_shared<DataTypeUInt64>();
+    auto uint64_type = make_intrusive<DataTypeUInt64>();
     Block header;
     header.insert(ColumnWithTypeAndName{
         ColumnNullable::create(ColumnUInt64::create(), ColumnUInt8::create()),
-        std::make_shared<DataTypeNullable>(uint64_type), "col0"});
+        make_intrusive<DataTypeNullable>(uint64_type), "col0"});
     header.insert(ColumnWithTypeAndName{ColumnUInt64::create(), uint64_type, "col1"});
 
     ReadBufferFromString rb{frame};
@@ -1451,7 +1451,7 @@ TEST(ColumnBinary, FrameValidatorRejectsCrossColumnDataOffset)
     std::memcpy(frame.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
     std::memcpy(frame.data() + FRAME_HEADER_BYTES + COL_DESC_BYTES, &desc, COL_DESC_BYTES);
 
-    auto uint64_type = std::make_shared<DataTypeUInt64>();
+    auto uint64_type = make_intrusive<DataTypeUInt64>();
     Block header;
     header.insert(ColumnWithTypeAndName{ColumnUInt64::create(), uint64_type, "col0"});
     header.insert(ColumnWithTypeAndName{ColumnUInt64::create(), uint64_type, "col1"});
@@ -1495,9 +1495,9 @@ TEST(ColumnBinary, FrameValidatorRejectsCrossColumnStringOffsets)
     std::memcpy(frame.data() + FRAME_HEADER_BYTES + COL_DESC_BYTES, &desc1, COL_DESC_BYTES);
 
     Block header;
-    header.insert(ColumnWithTypeAndName{ColumnString::create(), std::make_shared<DataTypeString>(), "col0"});
+    header.insert(ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "col0"});
     header.insert(ColumnWithTypeAndName{
-        ColumnFixedString::create(24), std::make_shared<DataTypeFixedString>(24), "col1"});
+        ColumnFixedString::create(24), make_intrusive<DataTypeFixedString>(24), "col1"});
 
     ReadBufferFromString rb{frame};
     ColumnBinaryInputFormat input(rb, header, RowInputFormatParams{}, FormatSettings{});
@@ -1514,7 +1514,7 @@ TEST(ColumnBinary, FrameValidatorRejectsCrossColumnStringOffsets)
 
 TEST(ColumnBinary, ZeroRowConstColumnRoundTrip)
 {
-    DataTypes types = {std::make_shared<DataTypeInt32>()};
+    DataTypes types = {make_intrusive<DataTypeInt32>()};
     auto inner_col = ColumnInt32::create();
     inner_col->insert(42);
     auto inner_ptr = ColumnPtr(std::move(inner_col));
@@ -1547,7 +1547,7 @@ TEST(ColumnBinary, ZeroRowConstColumnRoundTrip)
 
 TEST(ColumnBinary, PrecomputeStripsSparseAndMatchesConsume)
 {
-    auto type = std::make_shared<DataTypeString>();
+    auto type = make_intrusive<DataTypeString>();
 
     auto values = ColumnString::create();
     values->insertDefault();          // ColumnSparse's values[0] is the default value
@@ -1624,9 +1624,9 @@ Block cutRows(const Block & block, size_t offset, size_t rows)
 
 TEST(ColumnBinary, PrecomputeRowRangeMatchesCutBlock)
 {
-    auto str_type = std::make_shared<DataTypeString>();
-    auto u64_type = std::make_shared<DataTypeUInt64>();
-    auto nullable_str_type = std::make_shared<DataTypeNullable>(str_type);
+    auto str_type = make_intrusive<DataTypeString>();
+    auto u64_type = make_intrusive<DataTypeUInt64>();
+    auto nullable_str_type = make_intrusive<DataTypeNullable>(str_type);
 
     const size_t rows = 9;
 
@@ -1679,7 +1679,7 @@ TEST(ColumnBinary, PrecomputeRowRangeMatchesCutBlock)
 // range contract, so a caller wanting a slice of one falls back to copying it out.
 TEST(ColumnBinary, ArrayColumnDeclinesRowRange)
 {
-    auto array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto array_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
 
     auto values = ColumnUInt64::create();
     auto offsets = ColumnUInt64::create();
@@ -1710,10 +1710,10 @@ TEST(ColumnBinary, ArrayColumnDeclinesRowRange)
 
 TEST(ColumnBinary, WriteRowRangeMatchesCutBlock)
 {
-    auto str_type = std::make_shared<DataTypeString>();
-    auto u64_type = std::make_shared<DataTypeUInt64>();
-    auto nullable_str_type = std::make_shared<DataTypeNullable>(str_type);
-    auto nullable_u64_type = std::make_shared<DataTypeNullable>(u64_type);
+    auto str_type = make_intrusive<DataTypeString>();
+    auto u64_type = make_intrusive<DataTypeUInt64>();
+    auto nullable_str_type = make_intrusive<DataTypeNullable>(str_type);
+    auto nullable_u64_type = make_intrusive<DataTypeNullable>(u64_type);
 
     const size_t rows = 9;
 
@@ -1764,7 +1764,7 @@ TEST(ColumnBinary, WriteRowRangeMatchesCutBlock)
 // not have to carry a fallback of its own.
 TEST(ColumnBinary, WriteRowRangeFallsBackForArrayColumn)
 {
-    auto array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto array_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
 
     auto values = ColumnUInt64::create();
     auto offsets = ColumnUInt64::create();
@@ -1792,7 +1792,7 @@ TEST(ColumnBinary, WriteRowRangeFallsBackForArrayColumn)
 
 TEST(ColumnBinary, WriterRejectsColumnCountMismatch)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
 
     Block header;
     header.insert(ColumnWithTypeAndName{type->createColumn(), type, "col0"});
@@ -1834,8 +1834,8 @@ TEST(ColumnBinary, WriterRejectsColumnCountMismatch)
 
 TEST(ColumnBinary, WriterRejectsColumnTypeMismatch)
 {
-    auto declared_type = std::make_shared<DataTypeUInt64>();
-    auto other_type = std::make_shared<DataTypeString>();
+    auto declared_type = make_intrusive<DataTypeUInt64>();
+    auto other_type = make_intrusive<DataTypeString>();
 
     Block header;
     header.insert(ColumnWithTypeAndName{declared_type->createColumn(), declared_type, "col0"});
@@ -1860,7 +1860,7 @@ TEST(ColumnBinary, WriterRejectsColumnTypeMismatch)
     // A same-width but differently-typed column is still a mismatch: Int64 and UInt64 are
     // both 8 bytes, so only a structural check (not a size check) catches this.
     {
-        auto int_type = std::make_shared<DataTypeInt64>();
+        auto int_type = make_intrusive<DataTypeInt64>();
         auto c = ColumnInt64::create();
         c->getData().push_back(-1);
 

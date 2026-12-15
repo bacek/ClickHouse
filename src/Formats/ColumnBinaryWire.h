@@ -493,8 +493,7 @@ inline void writeComplexData(const IColumn & col, uint32_t n, uint8_t * dst)
     }
     if (const auto * null_col = typeid_cast<const ColumnNullable *>(&col))
     {
-        const auto & nm = null_col->getNullMapData();
-        std::memcpy(dst, nm.data(), n);
+        std::memcpy(dst, null_col->getNullMapRawDataOrZeros(), n);
         writeComplexData(null_col->getNestedColumn(), n, dst + n);
         return;
     }
@@ -778,8 +777,7 @@ inline void writeColData(
         col = &top_null_col->getNestedColumn();
         if (is_nullable && desc.null_offset)
         {
-            const auto & nm = top_null_col->getNullMapData();
-            std::memcpy(buf.data() + desc.null_offset, nm.data() + row_offset, num_rows);
+            std::memcpy(buf.data() + desc.null_offset, top_null_col->getNullMapRawDataOrZeros() + row_offset, num_rows);
         }
     }
 

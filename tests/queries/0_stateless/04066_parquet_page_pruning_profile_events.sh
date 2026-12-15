@@ -6,7 +6,7 @@
 #   ParquetPrunedPages              - pages skipped by column index
 #   ParquetReadPages                - pages actually fetched
 #   ParquetPrunedRowsByColumnIndex  - rows in skipped pages
-#   ParquetPrunedRowGroupsByBloomFilter - row groups rejected by bloom filter
+#   ParquetBloomFilterPrunedRowGroups - row groups rejected by bloom filter
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -104,7 +104,7 @@ output=$(
     " 2>&1
 )
 check_events "$output" \
-    ParquetPrunedRowGroupsByBloomFilter
+    ParquetBloomFilterPrunedRowGroups
 
 echo "=== bloom filter pruning disabled ==="
 output=$(
@@ -116,4 +116,4 @@ output=$(
     " 2>&1
 )
 check_events "$output" \
-    ParquetPrunedRowGroupsByBloomFilter
+    ParquetBloomFilterPrunedRowGroups

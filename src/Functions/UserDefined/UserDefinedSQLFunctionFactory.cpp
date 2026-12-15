@@ -5,6 +5,7 @@
 #include <Common/ThreadStatus.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 #include <Backups/RestorerFromBackup.h>
 #include <Core/Settings.h>
 #include <Functions/FunctionFactory.h>
@@ -211,6 +212,9 @@ static void checkCanBeRegistered(const ContextPtr & context, const String & func
         && !UserDefinedWebAssemblyFunctionFactory::instance().ownsAggregateName(function_name))
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The aggregate function '{}' already exists", function_name);
 
+    if (WindowFunctionFactory::instance().hasNameOrAlias(function_name))
+        throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The window function '{}' already exists", function_name);
+
     if (UserDefinedExecutableFunctionFactory::instance().has(function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "User defined executable function '{}' already exists", function_name);
 
@@ -238,8 +242,9 @@ static void checkCanBeUnregistered(const ContextPtr & context, const String & fu
     /// AggregateFunctionFactory check: skip if the name belongs to a WASM user-defined aggregate
     /// function (dual-registered there but living in the WASM factory). ownsAggregateName() rather
     /// than has(), because the aggregate registration stays behind after the function is dropped.
-    if (AggregateFunctionFactory::instance().hasNameOrAlias(function_name)
-        && !UserDefinedWebAssemblyFunctionFactory::instance().ownsAggregateName(function_name))
+    if ((AggregateFunctionFactory::instance().hasNameOrAlias(function_name)
+            && !UserDefinedWebAssemblyFunctionFactory::instance().ownsAggregateName(function_name))
+        || WindowFunctionFactory::instance().hasNameOrAlias(function_name))
         throw Exception(ErrorCodes::CANNOT_DROP_FUNCTION, "Cannot drop system function '{}'", function_name);
 
     if (UserDefinedExecutableFunctionFactory::instance().has(function_name, context)) // NOLINT(readability-static-accessed-through-instance)

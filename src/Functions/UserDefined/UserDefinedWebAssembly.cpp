@@ -140,9 +140,9 @@ public:
 
     /// Arguments and the result cross the boundary as WebAssembly values, so guest memory is
     /// never touched.
-    bool requiresGuestLinearMemory() const override { return false; }
+    [[nodiscard]] bool requiresGuestLinearMemory() const override { return false; }
 
-    bool serializesInputBlockToGuestMemory() const override { return false; }
+    [[nodiscard]] bool serializesInputBlockToGuestMemory() const override { return false; }
 
     void checkSignature() const
     {
@@ -261,10 +261,10 @@ public:
     {
     }
 
-    WasmPtr createBuffer(WasmSizeT size) const override { return compartment->invoke<WasmPtr>(allocate_function_name, {size}, stop_token); }
+    [[nodiscard]] WasmPtr createBuffer(WasmSizeT size) const override { return compartment->invoke<WasmPtr>(allocate_function_name, {size}, stop_token); }
     void destroyBuffer(WasmPtr handle) const override { compartment->invoke<void>(deallocate_function_name, {handle}, stop_token); }
 
-    std::span<uint8_t> getMemoryView(WasmPtr handle) const override
+    [[nodiscard]] std::span<uint8_t> getMemoryView(WasmPtr handle) const override
     {
         if (handle == 0)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Wasm buffer is nullptr");
@@ -322,9 +322,9 @@ public:
 
     /// The input block is serialized into a buffer the guest allocates, and the result read
     /// back from guest memory.
-    bool requiresGuestLinearMemory() const override { return true; }
+    [[nodiscard]] bool requiresGuestLinearMemory() const override { return true; }
 
-    bool serializesInputBlockToGuestMemory() const override { return true; }
+    [[nodiscard]] bool serializesInputBlockToGuestMemory() const override { return true; }
 
     void checkFunction(const WasmFunctionDeclaration & expected) const
     {
@@ -1072,7 +1072,7 @@ static std::optional<String> tryGetModuleInitFn(const std::shared_ptr<WebAssembl
 {
     try
     {
-        module->getExport("clickhouse_module_init");
+        [[maybe_unused]] auto init_export = module->getExport("clickhouse_module_init");
         return "clickhouse_module_init";
     }
     catch (...)
@@ -1452,11 +1452,11 @@ public:
             return nullptr;
         const size_t const_idx = const0 ? 0 : 1;
         const IColumn * varying_column = args[1 - const_idx].column.get();
-        const NullMap * varying_nulls = nullptr;
+        const UInt8 * varying_nulls = nullptr;
         if (const auto * nullable = typeid_cast<const ColumnNullable *>(varying_column))
         {
             varying_column = &nullable->getNestedColumn();
-            varying_nulls = &nullable->getNullMapData();
+            varying_nulls = nullable->getNullMapRawDataOrZeros();
         }
         const auto * varying = typeid_cast<const ColumnString *>(varying_column);
         const auto * constant = typeid_cast<const ColumnConst *>(args[const_idx].column.get());
@@ -1493,7 +1493,7 @@ public:
         for (size_t i = 0; i < rows; ++i)
         {
             bool is_candidate = true;
-            if (varying_nulls && (*varying_nulls)[i])
+            if (varying_nulls && varying_nulls[i])
             {
                 /// NULL semantics belong to the guest.
                 candidate[i] = 1;
@@ -2374,7 +2374,7 @@ private:
             auto offsets_col = ColumnArray::ColumnOffsets::create();
             offsets_col->getData().assign(offsets);
             auto array_col = ColumnArray::create(std::move(columns[i]), std::move(offsets_col));
-            auto array_type = std::make_shared<DataTypeArray>(original_arg_types[i]);
+            auto array_type = make_intrusive<DataTypeArray>(original_arg_types[i]);
             block.insert(ColumnWithTypeAndName(std::move(array_col), array_type, "arg" + std::to_string(i)));
         }
 
@@ -2620,7 +2620,7 @@ UserDefinedWebAssemblyFunctionFactory::prepareFunction(ASTPtr create_function_qu
             else
             {
                 accumulator_arg_types.push_back(type);
-                type = std::make_shared<DataTypeArray>(type);
+                type = make_intrusive<DataTypeArray>(type);
             }
         }
     }
@@ -3192,7 +3192,7 @@ struct WebAssemblyFunctionSettingsConstraits : public IHints<>
 
     struct SettingStringFromSet
     {
-        SettingDefinition withDefault(String default_value) const
+        [[nodiscard]] SettingDefinition withDefault(String default_value) const
         {
             return SettingDefinition(
                 [values_ = this->values](std::string_view name, Field & value) // NOLINT
@@ -3214,7 +3214,7 @@ struct WebAssemblyFunctionSettingsConstraits : public IHints<>
 
     struct SettingBool
     {
-        SettingDefinition withDefault(bool default_value) const
+        [[nodiscard]] SettingDefinition withDefault(bool default_value) const
         {
             return SettingDefinition(
                 [](std::string_view name, Field & value)
@@ -3279,7 +3279,7 @@ struct WebAssemblyFunctionSettingsConstraits : public IHints<>
         {"is_aggregate", SettingBool{}.withDefault(false)},
     };
 
-    VectorWithMemoryTracking<String> getAllRegisteredNames() const override
+    [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override
     {
         VectorWithMemoryTracking<String> result;
         result.reserve(settings_def.size());
@@ -3296,7 +3296,7 @@ struct WebAssemblyFunctionSettingsConstraits : public IHints<>
         it->second.normalize_and_check(name, value);
     }
 
-    Field getDefault(const String & name) const
+    [[nodiscard]] Field getDefault(const String & name) const
     {
         auto it = settings_def.find(name);
         if (it == settings_def.end())

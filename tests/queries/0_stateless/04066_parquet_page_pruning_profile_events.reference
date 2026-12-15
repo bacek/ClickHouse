@@ -6,6 +6,6 @@ ParquetPrunedRowsByColumnIndex: present
 ParquetPrunedPages: absent
 ParquetPrunedRowsByColumnIndex: absent
 === bloom filter pruning enabled ===
-ParquetPrunedRowGroupsByBloomFilter: present
+ParquetBloomFilterPrunedRowGroups: present
 === bloom filter pruning disabled ===
-ParquetPrunedRowGroupsByBloomFilter: absent
+ParquetBloomFilterPrunedRowGroups: absent

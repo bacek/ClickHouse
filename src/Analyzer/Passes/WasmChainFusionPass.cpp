@@ -43,7 +43,7 @@ bool moduleSupportsChaining(const WasmModule & module)
 {
     try
     {
-        module.getExport("clickhouse_can_chain_execute");
+        [[maybe_unused]] auto export_ = module.getExport("clickhouse_can_chain_execute");
         return true;
     }
     catch (...)

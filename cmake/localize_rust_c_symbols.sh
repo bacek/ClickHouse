@@ -125,7 +125,9 @@ if [ -s "$LOCALIZE_FILE" ]; then
     # Some Rust archives contain non-ELF members (e.g. debug metadata objects)
     # that cause llvm-objcopy to fail.  In that case, fall back to extracting
     # individual members, processing only valid ELF objects, and repacking.
-    # Drop .llvm_addrsig: after objcopy its sh_link is 0, so lld --icf=safe ignores it with a warning
+    # Also drop .llvm_addrsig: objcopy leaves its sh_link at 0, and lld --icf=safe then warns that it ignores it
+    # (an error with --fatal-warnings). Without the table lld treats these objects conservatively, as it does
+    # when it ignores the table. See strip_rust_symbols.sh.
     if ! "$OBJCOPY" --localize-symbols="$LOCALIZE_FILE" --remove-section=.llvm_addrsig "$LIB_PATH" 2>/dev/null; then
         WORK_DIR=$(mktemp -d)
 

@@ -40,10 +40,10 @@ class WebAssemblyFunctionSettings
 {
 public:
     void trySet(const String & name, Field value);
-    Field getValue(const String & name) const;
-    bool isFuelEnabled() const;
-    WebAssembly::FuelMode getFuelMode() const;
-    bool isAggregate() const;
+    [[nodiscard]] Field getValue(const String & name) const;
+    [[nodiscard]] bool isFuelEnabled() const;
+    [[nodiscard]] WebAssembly::FuelMode getFuelMode() const;
+    [[nodiscard]] bool isAggregate() const;
 
 private:
     UnorderedMapWithMemoryTracking<String, Field> settings;
@@ -60,7 +60,7 @@ public:
     /// True when a call has to place data in, or read data from, the guest's linear memory. Such a
     /// function cannot run in a compartment whose memory can never hold a single page, while one
     /// passing its arguments as WebAssembly values is indifferent to the memory configuration.
-    virtual bool requiresGuestLinearMemory() const = 0;
+    [[nodiscard]] virtual bool requiresGuestLinearMemory() const = 0;
 
     /// Whether CH's default LowCardinality handling should stay on for this ABI.
     /// COLUMNAR_V1 encodes LowCardinality arguments directly on the wire (COL_LOWCARD) and
@@ -77,7 +77,7 @@ public:
     /// per row and never reads `serialization_format` - writes no such block, and sizing its
     /// input by a serialization it does not perform would bound it by bytes it never places
     /// there.
-    virtual bool serializesInputBlockToGuestMemory() const = 0;
+    [[nodiscard]] virtual bool serializesInputBlockToGuestMemory() const = 0;
 
     /// True when the ABI's wire encodes LowCardinality arguments as such (COLUMNAR_V1's
     /// COL_LOWCARD), so CH's default "materialize every LowCardinality argument before
@@ -101,13 +101,13 @@ public:
         WebAssemblyFunctionSettings function_settings_,
         bool is_deterministic_ = false);
 
-    const String & getInternalFunctionName() const { return function_name; }
-    const DataTypes & getArguments() const { return arguments; }
-    const Strings & getArgumentNames() const { return argument_names; }
-    const DataTypePtr & getResultType() const { return result_type; }
-    std::shared_ptr<WebAssembly::WasmModule> getModule() const { return wasm_module; }
-    const WebAssemblyFunctionSettings & getSettings() const { return settings; }
-    bool getIsDeterministic() const { return is_deterministic; }
+    [[nodiscard]] const String & getInternalFunctionName() const { return function_name; }
+    [[nodiscard]] const DataTypes & getArguments() const { return arguments; }
+    [[nodiscard]] const Strings & getArgumentNames() const { return argument_names; }
+    [[nodiscard]] const DataTypePtr & getResultType() const { return result_type; }
+    [[nodiscard]] std::shared_ptr<WebAssembly::WasmModule> getModule() const { return wasm_module; }
+    [[nodiscard]] const WebAssemblyFunctionSettings & getSettings() const { return settings; }
+    [[nodiscard]] bool getIsDeterministic() const { return is_deterministic; }
 
 protected:
 

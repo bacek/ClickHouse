@@ -94,7 +94,7 @@ TEST(ColumnBinaryWire, StringEncodeDecodeRoundTrip)
     ColDescriptor desc = readDesc(buf);
     EXPECT_EQ(desc.type, COL_BYTES);
 
-    auto result_type = std::make_shared<DataTypeString>();
+    auto result_type = make_intrusive<DataTypeString>();
     auto decoded = readColumnarOutput({buf.data(), buf.size()}, result_type, 3);
 
     const auto * decoded_str = typeid_cast<const ColumnString *>(decoded.get());
@@ -243,8 +243,8 @@ TEST(ColumnBinaryWire, DecodeArrayOfTupleUInt64Float64)
     f64[0] = 1.5;  f64[1] = 2.5;  f64[2] = 3.5;
 
     // Decode
-    DataTypes field_types = {std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeFloat64>()};
-    auto result_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(field_types));
+    DataTypes field_types = {make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeFloat64>()};
+    auto result_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(field_types));
     auto decoded = readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows);
 
     const auto * arr = typeid_cast<const ColumnArray *>(decoded.get());
@@ -517,7 +517,7 @@ TEST(ColumnBinaryWire, DecodeFixed8AsInt8)
     int8_t vals[3] = {-1, 0, 127};
     std::memcpy(buf.data() + data_off, vals, 3);
 
-    auto result_type = std::make_shared<DataTypeInt8>();
+    auto result_type = make_intrusive<DataTypeInt8>();
     auto decoded = readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows);
 
     const auto * col = typeid_cast<const ColumnVector<Int8> *>(decoded.get());
@@ -546,7 +546,7 @@ TEST(ColumnBinaryWire, BoundsCheckDataOverflow)
     desc.data_size   = num_rows * 8u;  // 24 — exceeds actual payload
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeUInt64>();
+    auto result_type = make_intrusive<DataTypeUInt64>();
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -576,7 +576,7 @@ TEST(ColumnBinaryWire, BoundsCheckWireOffsetOutOfRange)
     uint32_t wire_offs[2] = {0, 100};  // 100 >> data_size (5)
     std::memcpy(buf.data() + offsets_off, wire_offs, 8);
 
-    auto result_type = std::make_shared<DataTypeString>();
+    auto result_type = make_intrusive<DataTypeString>();
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -601,7 +601,7 @@ TEST(ColumnBinaryWire, BoundsCheckComplexArrayOffsetsOverflow)
     desc.data_size   = data_size;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto result_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -636,7 +636,7 @@ TEST(ColumnBinaryWire, BoundsCheckComplexStringCharsOverflow)
     uint64_t inner[2] = {0, 9999};
     std::memcpy(buf.data() + data_off + 16, inner, 16);
 
-    auto result_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+    auto result_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -662,8 +662,8 @@ TEST(ColumnBinaryWire, BoundsCheckComplexFixedDataOverflow)
     desc.data_size   = data_size;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    DataTypes fields = {std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeUInt64>()};
-    auto result_type = std::make_shared<DataTypeTuple>(fields);
+    DataTypes fields = {make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeUInt64>()};
+    auto result_type = make_intrusive<DataTypeTuple>(fields);
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -692,7 +692,7 @@ TEST(ColumnBinaryWire, BoundsCheckComplexArrayOffsetNotMonotonic)
     outer_offs[1] = 3;
     outer_offs[2] = 1;
 
-    auto arr_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto arr_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, arr_type, num_rows), DB::Exception);
 }
 
@@ -720,7 +720,7 @@ TEST(ColumnBinaryWire, BoundsCheckComplexArrayOffsetExceedsTotal)
     outer_offs[1] = 10;  // exceeds total_elems = 5
     outer_offs[2] = 5;
 
-    auto arr_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto arr_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, arr_type, num_rows), DB::Exception);
 }
 
@@ -747,7 +747,7 @@ TEST(ColumnBinaryWire, BoundsCheckComplexStringOffsetNotMonotonic)
     wire_offs[1] = 4;
     wire_offs[2] = 2;  // not monotonic
 
-    auto arr_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+    auto arr_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, arr_type, num_rows), DB::Exception);
 }
 
@@ -773,7 +773,7 @@ TEST(ColumnBinaryWire, BoundsCheckComplexStringOffsetExceedsTotal)
     wire_offs[1] = 10;  // exceeds total_chars = 2
     wire_offs[2] = 2;
 
-    auto arr_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+    auto arr_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, arr_type, num_rows), DB::Exception);
 }
 
@@ -799,7 +799,7 @@ TEST(ColumnBinaryWire, BoundsCheckComplexTotalElemsExceedsData)
     outer_offs[0] = 0;
     outer_offs[1] = 0xFFFFFFFF;
 
-    auto arr_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto arr_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, arr_type, num_rows), DB::Exception);
 }
 
@@ -826,7 +826,7 @@ TEST(ColumnBinaryWire, BoundsCheckComplexDataEndTruncated)
     uint32_t val = 42;
     std::memcpy(buf.data() + data_off + 4, &val, 4);
 
-    auto arr_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto arr_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, arr_type, num_rows), DB::Exception);
 }
 
@@ -854,7 +854,7 @@ TEST(ColumnBinaryWire, NullableDescriptorMissingNullMapRejected)
     desc.data_size   = num_rows * 8u;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+    auto result_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -882,7 +882,7 @@ TEST(ColumnBinaryWire, NullableBitAgainstNonNullableDeclaredTypeRejected)
     desc.data_size   = num_rows * 8u;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeUInt64>();  // not Nullable, but wire says it is
+    auto result_type = make_intrusive<DataTypeUInt64>();  // not Nullable, but wire says it is
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -895,7 +895,7 @@ TEST(ColumnBinaryWire, NullableBitAgainstNonNullableDeclaredTypeRejected)
 
 TEST(ColumnBinaryWire, LowCardinalityStringEncodeDecodeRoundTrip)
 {
-    auto lowcard_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto lowcard_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     auto lc_col = lowcard_type->createColumn();
 
     auto full = ColumnString::create();
@@ -959,7 +959,7 @@ TEST(ColumnBinaryWire, BoundsCheckWrappedNullOffsetRejected)
     desc.data_size   = num_rows * 8u;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+    auto result_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows), DB::Exception);
 }
 
@@ -981,7 +981,7 @@ TEST(ColumnBinaryWire, BoundsCheckWrappedColBytesOffsetsOffsetRejected)
     desc.data_size      = data_size;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeString>();
+    auto result_type = make_intrusive<DataTypeString>();
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows), DB::Exception);
 }
 
@@ -1016,7 +1016,7 @@ TEST(ColumnBinaryWire, BoundsCheckWrappedLowCardIndexOffsetsOffsetRejected)
     desc.data_size   = header_bytes;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto result_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows), DB::Exception);
 }
 
@@ -1041,7 +1041,7 @@ TEST(ColumnBinaryWire, BoundsCheckFixed64DataSizeMismatchRejected)
     desc.data_size   = 1;  // should be num_rows * 8 = 24
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeUInt64>();
+    auto result_type = make_intrusive<DataTypeUInt64>();
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows), DB::Exception);
 }
 
@@ -1066,7 +1066,7 @@ TEST(ColumnBinaryWire, OutputRejectsDataOffsetInsideHeader)
     desc.data_size   = 8;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeUInt64>();
+    auto result_type = make_intrusive<DataTypeUInt64>();
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows), DB::Exception);
 }
 
@@ -1160,7 +1160,7 @@ TEST(ColumnBinaryWire, FixedString8UsesWidthClassedFixedTag)
     // including FixedString(8), takes COL_FIXED64, not COL_FIXEDN. A guest must
     // get the logical interpretation from the declared type and use the tag only
     // to validate the width.
-    auto fs_type = std::make_shared<DataTypeFixedString>(8);
+    auto fs_type = make_intrusive<DataTypeFixedString>(8);
     auto col = fs_type->createColumn();
     col->insertData("abcdefgh", 8);
     col->insertData("ijklmnop", 8);
@@ -1181,7 +1181,7 @@ TEST(ColumnBinaryWire, FixedStringWidthClassesByLength)
     };
     for (auto & c : cases)
     {
-        auto fs_type = std::make_shared<DataTypeFixedString>(c.n);
+        auto fs_type = make_intrusive<DataTypeFixedString>(c.n);
         auto col = fs_type->createColumn();
         const std::string value(c.n, 'x');
         col->insertData(value.data(), c.n);
@@ -1193,7 +1193,7 @@ TEST(ColumnBinaryWire, FixedStringWidthClassesByLength)
 
 TEST(ColumnBinaryWire, FixedString16EncodesAsFixedN)
 {
-    auto fs_type = std::make_shared<DataTypeFixedString>(16);
+    auto fs_type = make_intrusive<DataTypeFixedString>(16);
     auto col = fs_type->createColumn();
     col->insertData("0123456789abcdef", 16);
     col->insertData("fedcba9876543210", 16);
@@ -1208,7 +1208,7 @@ TEST(ColumnBinaryWire, FixedString16EncodesAsFixedN)
 
 TEST(ColumnBinaryWire, UUIDEncodesAsFixedN)
 {
-    auto uuid_type = std::make_shared<DataTypeUUID>();
+    auto uuid_type = make_intrusive<DataTypeUUID>();
     auto col = uuid_type->createColumn();
     auto & uuids = assert_cast<ColumnVector<UUID> &>(*col);
     uuids.insertValue(UUID(make_u128(0x0123456789abcdefull, 0xfedcba9876543210ull)));
@@ -1224,7 +1224,7 @@ TEST(ColumnBinaryWire, UUIDEncodesAsFixedN)
 
 TEST(ColumnBinaryWire, IPv6EncodesAsFixedN)
 {
-    auto ipv6_type = std::make_shared<DataTypeIPv6>();
+    auto ipv6_type = make_intrusive<DataTypeIPv6>();
     auto col = ipv6_type->createColumn();
     auto & ipv6s = assert_cast<ColumnVector<IPv6> &>(*col);
     ipv6s.insertValue(IPv6(make_u128(0x20010db800000000ull, 0x0000000000000001ull))); // 2001:db8::1
@@ -1240,7 +1240,7 @@ TEST(ColumnBinaryWire, IPv6EncodesAsFixedN)
 
 TEST(ColumnBinaryWire, Decimal128EncodesAsFixedN)
 {
-    auto dec_type = std::make_shared<DataTypeDecimal<Decimal128>>(38, 4);
+    auto dec_type = make_intrusive<DataTypeDecimal<Decimal128>>(38, 4);
     auto col = dec_type->createColumn();
     auto & decs = assert_cast<ColumnDecimal<Decimal128> &>(*col);
     decs.insertValue(Decimal128(Int128(1234567))); // 123.4567 at scale 4
@@ -1256,7 +1256,7 @@ TEST(ColumnBinaryWire, Decimal128EncodesAsFixedN)
 
 TEST(ColumnBinaryWire, NullableFixedStringEncodesAsFixedNWithNullMap)
 {
-    auto fs_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFixedString>(16));
+    auto fs_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFixedString>(16));
     auto col = fs_type->createColumn();
     col->insertData("abcdefgh", 8);
     col->insert(Field{}); // NULL
@@ -1277,7 +1277,7 @@ TEST(ColumnBinaryWire, ConstFixedString8CarriesConstFlag)
 {
     // The executor unwraps ColumnConst and passes is_const=true with 1 stored row;
     // the frame header keeps the block's row count.
-    auto fs_type = std::make_shared<DataTypeFixedString>(8);
+    auto fs_type = make_intrusive<DataTypeFixedString>(8);
     auto col = fs_type->createColumn();
     col->insertData("const888", 8);
 
@@ -1298,7 +1298,7 @@ TEST(ColumnBinaryWire, ZeroRowFixedStringEncodesEmpty)
 {
     // Width 16 keeps this in COL_FIXEDN (width ∉ {1,2,4,8}); a zero-row frame is
     // the only place a guest must divide by row_count and guard zero.
-    auto fs_type = std::make_shared<DataTypeFixedString>(16);
+    auto fs_type = make_intrusive<DataTypeFixedString>(16);
     auto col = fs_type->createColumn();
 
     auto f = encodeFrame(col.get(), false, false, 0, 0);
@@ -1379,7 +1379,7 @@ void checkLowCardinalityFrame(const EncodedFrame & f, const std::vector<std::str
 TEST(ColumnBinaryWire, LowCardinalityIndexWidthsEncodeAndDecode)
 {
     const std::vector<std::string> values{"alpha", "beta", "alpha", "gamma", "beta", "alpha"};
-    const DataTypePtr lowcard_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    const DataTypePtr lowcard_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
 
     for (UInt8 width : {uint8_t(1), uint8_t(2), uint8_t(4), uint8_t(8)})
     {
@@ -1411,7 +1411,7 @@ TEST(ColumnBinaryWire, LowCardinalityDictionaryCanExceedFrameRows)
     EXPECT_EQ(dict_row_count, dict_rows);
     EXPECT_GT(dict_row_count, 1u); // dict_row_count > num_rows — the reachable overflow case
 
-    const DataTypePtr lowcard_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    const DataTypePtr lowcard_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     { auto decoded_ = decodeFrame(f, lowcard_string, 1); EXPECT_TRUE(columnsEqual(*decoded_, *col)); }
 
     dumpFixture("lowcard_dict_gt_rows", f.bytes);
@@ -1422,8 +1422,8 @@ TEST(ColumnBinaryWire, LowCardinalityNullableStringRoundTrip)
     // The guest treats these as unsupported: null rides on ColumnUnique slot 0 and
     // the wire does not say the dictionary is nullable. The host still round-trips
     // it, and the guest-side rejection behaviour is pinned from this dump.
-    auto lowcard_nullable = std::make_shared<DataTypeLowCardinality>(
-        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+    auto lowcard_nullable = make_intrusive<DataTypeLowCardinality>(
+        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
     auto col = lowcard_nullable->createColumn();
     col->insertData("beta", 4);
     col->insert(Field{}); // NULL — lands on the dictionary's slot 0
@@ -1449,7 +1449,7 @@ TEST(ColumnBinaryWire, ConstLowCardinalityString)
     auto f = encodeFrame(col.get(), true, false, 1, 7);
     EXPECT_EQ(f.desc.type, COL_LOWCARD | COL_IS_CONST);
 
-    const DataTypePtr lowcard_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    const DataTypePtr lowcard_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     auto decoded = decodeFrame(f, lowcard_string, 7);
     const auto * cnst = typeid_cast<const ColumnConst *>(decoded.get());
     ASSERT_NE(cnst, nullptr);
