@@ -826,7 +826,7 @@ TEST(TransformQueryForExternalDatabase, Limit)
         ASTPtr create_udf = parseQuery(udf_parser,
             "CREATE FUNCTION " + udf_name + " AS x -> arrayJoin(x)", 1000, 1000, 1000000);
         UserDefinedSQLFunctionFactory::instance().registerFunction(state.context, udf_name, create_udf, true, false);
-        SCOPE_EXIT({ UserDefinedSQLFunctionFactory::instance().unregisterFunction(state.context, udf_name, true); });
+        SCOPE_EXIT({ UserDefinedSQLFunctionFactory::instance().unregisterFunction(state.context, udf_name, /* argument_type_names */ {}, true); });
 
         check(state, 1, {"column"},
             "SELECT " + udf_name + "(range(column)) FROM table LIMIT 10",

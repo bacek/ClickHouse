@@ -263,10 +263,10 @@ TEST(ColumnBinary, NullableRoundTrip)
         EXPECT_EQ(nested.getData()[0], 100);
         EXPECT_EQ(nested.getData()[1], 200);
         EXPECT_EQ(nested.getData()[2], 300);
-        const auto & null_map = typeid_cast<const ColumnUInt8 &>(decoded.getNullMapColumn());
-        EXPECT_EQ(null_map.getData()[0], 0);
-        EXPECT_EQ(null_map.getData()[1], 1);
-        EXPECT_EQ(null_map.getData()[2], 0);
+        const UInt8 * null_map = decoded.getNullMapRawDataOrZeros();
+        EXPECT_EQ(null_map[0], 0);
+        EXPECT_EQ(null_map[1], 1);
+        EXPECT_EQ(null_map[2], 0);
     }
 }
 
@@ -924,10 +924,10 @@ TEST(ColumnBinary, NullableAllNullsRoundTrip)
         ASSERT_EQ(chunk.getNumColumns(), 1u);
         ASSERT_EQ(chunk.getNumRows(), 3u);
         const auto & decoded = typeid_cast<const ColumnNullable &>(*chunk.getColumns()[0]);
-        const auto & null_map = typeid_cast<const ColumnUInt8 &>(decoded.getNullMapColumn());
-        EXPECT_EQ(null_map.getData()[0], 1);
-        EXPECT_EQ(null_map.getData()[1], 1);
-        EXPECT_EQ(null_map.getData()[2], 1);
+        const UInt8 * null_map = decoded.getNullMapRawDataOrZeros();
+        EXPECT_EQ(null_map[0], 1);
+        EXPECT_EQ(null_map[1], 1);
+        EXPECT_EQ(null_map[2], 1);
     }
 }
 
@@ -963,10 +963,10 @@ TEST(ColumnBinary, NullableNoNullsRoundTrip)
         EXPECT_EQ(nested.getData()[0], 100);
         EXPECT_EQ(nested.getData()[1], 200);
         EXPECT_EQ(nested.getData()[2], 300);
-        const auto & null_map = typeid_cast<const ColumnUInt8 &>(decoded.getNullMapColumn());
-        EXPECT_EQ(null_map.getData()[0], 0);
-        EXPECT_EQ(null_map.getData()[1], 0);
-        EXPECT_EQ(null_map.getData()[2], 0);
+        const UInt8 * null_map = decoded.getNullMapRawDataOrZeros();
+        EXPECT_EQ(null_map[0], 0);
+        EXPECT_EQ(null_map[1], 0);
+        EXPECT_EQ(null_map[2], 0);
     }
 }
 
