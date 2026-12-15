@@ -171,6 +171,8 @@ public:
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     [[nodiscard]] bool isDeterministic() const override { return executable_function->getConfiguration().is_deterministic; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return executable_function->getConfiguration().is_deterministic; }
+    [[nodiscard]] bool isSpatialPredicate() const override { return executable_function->getConfiguration().is_spatial_predicate; }
+    [[nodiscard]] int getSpatialExpandArg() const override { return executable_function->getConfiguration().spatial_expand_arg; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes &) const override
     {

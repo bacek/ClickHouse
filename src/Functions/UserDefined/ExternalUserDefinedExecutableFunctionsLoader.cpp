@@ -232,6 +232,8 @@ ExternalLoader::LoadableMutablePtr ExternalUserDefinedExecutableFunctionsLoader:
         result_name = config.getString(key_in_config + ".return_name");
 
     bool is_deterministic = config.getBool(key_in_config + ".deterministic", false);
+    bool is_spatial_predicate = config.getBool(key_in_config + ".is_spatial_predicate", false);
+    int spatial_expand_arg = config.getInt(key_in_config + ".spatial_expand_arg", -1);
 
     bool send_chunk_header = config.getBool(key_in_config + ".send_chunk_header", false);
     size_t command_termination_timeout_seconds = config.getUInt64(key_in_config + ".command_termination_timeout", 10);
@@ -301,7 +303,9 @@ ExternalLoader::LoadableMutablePtr ExternalUserDefinedExecutableFunctionsLoader:
         .parameters = std::move(parameters),
         .result_type = std::move(result_type),
         .result_name = std::move(result_name),
-        .is_deterministic = is_deterministic
+        .is_deterministic = is_deterministic,
+        .is_spatial_predicate = is_spatial_predicate,
+        .spatial_expand_arg = spatial_expand_arg < 0 ? -1 : spatial_expand_arg,
     };
 
     ShellCommandSourceCoordinator::Configuration shell_command_coordinator_configration

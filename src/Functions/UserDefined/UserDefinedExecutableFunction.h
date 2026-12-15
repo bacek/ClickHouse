@@ -34,6 +34,9 @@ struct UserDefinedExecutableFunctionConfiguration
     DataTypePtr result_type;
     String result_name;
     bool is_deterministic;
+    /// See IFunctionBase::isSpatialPredicate and IFunctionBase::getSpatialExpandArg.
+    bool is_spatial_predicate = false;
+    int spatial_expand_arg = -1;
 };
 
 class UserDefinedExecutableFunction final : public IExternalLoadable
