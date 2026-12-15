@@ -54,9 +54,10 @@ bool moduleSupportsChaining(const WasmModule & module)
 
 /// Instantiate a short-lived compartment, build a names buffer in WASM memory,
 /// call clickhouse_can_chain_execute, and return true if the chain is valid.
-bool validateChainViaWasm(WasmModule & module, const Strings & fn_names)
+bool validateChainViaWasm(WasmModule & module, WebAssembly::FuelMode fuel_mode, const Strings & fn_names)
 {
-    WasmModule::Config cfg(WebAssembly::FuelMode::Enabled);
+    /// The module was compiled for the fuel mode of the chain's functions; it can only be instantiated in that mode.
+    WasmModule::Config cfg(fuel_mode);
     cfg.memory_limit = 64u * 1024u * 1024u;
     cfg.fuel_limit   = 1u << 24;
 
@@ -294,7 +295,7 @@ public:
         // is a WASM UDF from the same module but is not registered in the chain registry.
         // The greedy walk includes it as SOURCE, validation fails, and we retry with the
         // next function acting as SOURCE — using the dropped node as the new input expression.
-        while (!validateChainViaWasm(*candidate->wasm_module, candidate->fn_names))
+        while (!validateChainViaWasm(*candidate->wasm_module, candidate->fuel_mode, candidate->fn_names))
         {
             if (candidate->fn_names.size() <= 2)
             {
