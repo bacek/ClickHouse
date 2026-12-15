@@ -207,7 +207,7 @@ static wasmtime::FuncType toWasmFunctionType(const WasmFunctionDeclaration & hos
 
 struct WasmTimeRuntime::Impl
 {
-    static wasmtime::Config getConfig(bool consume_fuel)
+    static wasmtime::Config getConfig(bool consume_fuel, bool signals_based_traps)
     {
         wasmtime::Config config;
         config.consume_fuel(consume_fuel);
@@ -215,7 +215,10 @@ struct WasmTimeRuntime::Impl
         /// `KILL QUERY`, and shutdown cancellation must still interrupt `(start)` and exported calls.
         /// Wasmtime epoch checks happen at safepoints, not as a per-instruction tax.
         config.epoch_interruption(true);
-        config.signals_based_traps(false);
+        /// With signal handlers, an out-of-bounds guest access hits a guard page and the fault becomes a
+        /// trap, so the generated code needs no explicit bounds check on every load and store. Without
+        /// them, every access is checked, which roughly doubles the size of the generated code.
+        config.signals_based_traps(signals_based_traps);
         config.wasm_exceptions(true);
 #if defined(__aarch64__) && defined(__ARM_FEATURE_BTI_DEFAULT)
         /// Like the rest of the binary and the LLVM JIT: landing pads in the generated code, which Wasmtime then
@@ -232,9 +235,9 @@ struct WasmTimeRuntime::Impl
         return config;
     }
 
-    explicit Impl()
-        : engine_with_fuel(getConfig(true))
-        , engine_without_fuel(getConfig(false))
+    explicit Impl(bool signals_based_traps)
+        : engine_with_fuel(getConfig(true, signals_based_traps))
+        , engine_without_fuel(getConfig(false, signals_based_traps))
     {
     }
 
@@ -242,8 +245,8 @@ struct WasmTimeRuntime::Impl
     wasmtime::Engine engine_without_fuel;
 };
 
-WasmTimeRuntime::WasmTimeRuntime()
-    : impl(std::make_unique<Impl>())
+WasmTimeRuntime::WasmTimeRuntime(bool signals_based_traps)
+    : impl(std::make_unique<Impl>(signals_based_traps))
 {
     setLogLevel(LogsLevel::warning);
 }
@@ -731,7 +734,7 @@ struct WasmTimeRuntime::Impl
 {
 };
 
-WasmTimeRuntime::WasmTimeRuntime() : impl(std::make_unique<Impl>()) { }
+WasmTimeRuntime::WasmTimeRuntime(bool /*signals_based_traps*/) : impl(std::make_unique<Impl>()) { }
 
 std::unique_ptr<WasmModule> WasmTimeRuntime::compileModule(
     std::string_view /* module_name */,
