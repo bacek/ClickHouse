@@ -512,6 +512,20 @@ static bool canMergeExpressionIntoJoinGraph(const ActionsDAG & dag, bool merge_e
     return !hasOutputShadowingInputName(dag);
 }
 
+/// Whether the join is a spatial predicate join: a single `ON` condition that is a spatial predicate,
+/// which is executed by `SpatialRTreeJoin`. Its best layout depends on the shape of the geometries
+/// (points against polygons), not on row counts, so the join reordering leaves it as it is.
+static bool isSpatialPredicateJoin(const JoinOperator & join_operator)
+{
+    if (join_operator.expression.size() != 1)
+        return false;
+    const auto * expr_node = join_operator.expression[0].getNode();
+    return expr_node
+        && expr_node->type == ActionsDAG::ActionType::FUNCTION
+        && expr_node->function_base
+        && expr_node->function_base->isSpatialPredicate();
+}
+
 /// Whether a child join step may be flattened into the group of tables to reorder. Without a
 /// conflict detector only plain inner and one-sided outer joins can. For the conflict detector,
 /// which describes each operator by its two whole subtrees, semi/anti and `FULL` joins can too.
@@ -519,6 +533,10 @@ static bool isFlattenableChildJoin(const JoinOperator & join_operator, bool for_
 {
     /// A set-operation join must see the whole rows of its arms.
     if (join_operator.set_operation != JoinSetOperation::None)
+        return false;
+
+    /// A spatial join stays one relation of the group, or reordering the group would move it.
+    if (isSpatialPredicateJoin(join_operator))
         return false;
 
     const auto kind = join_operator.kind;
@@ -1905,22 +1923,8 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     auto kind = join_operator.kind;
     auto locality = join_operator.locality;
     const auto set_operation = join_operator.set_operation;
-    /// Spatial predicate joins (single ON clause whose only condition is a spatial UDF)
-    /// are routed to SpatialRTreeJoin, which has its own side-swap heuristic.
-    /// Letting the generic hash-join optimizer flip sides is incorrect here: the optimal
-    /// R-tree side depends on bbox geometry (points vs polygons), not just row count.
-    auto is_spatial_pred_join = [&]() -> bool
-    {
-        if (join_operator.expression.size() != 1)
-            return false;
-        const auto * expr_node = join_operator.expression[0].getNode();
-        return expr_node
-            && expr_node->type == ActionsDAG::ActionType::FUNCTION
-            && expr_node->function_base
-            && expr_node->function_base->isSpatialPredicate();
-    };
-
-    const bool is_spatial = is_spatial_pred_join();
+    /// SpatialRTreeJoin has its own side-swap heuristic, see `isSpatialPredicateJoin`.
+    const bool is_spatial = isSpatialPredicateJoin(join_operator);
 
     if (!optimization_settings.query_plan_optimize_join_order_limit
         || (strictness != JoinStrictness::All && !isSwapOnlyJoinStrictness(strictness))
