@@ -400,8 +400,15 @@ void SpatialRTreeJoin::initialize(const Block & left_sample_block)
     left_sample = left_sample_block.cloneEmpty();
 }
 
-bool SpatialRTreeJoin::addBlockToJoin(const Block & block, size_t /*num_rows*/, JoinBuildContext /*context*/)
+bool SpatialRTreeJoin::addBlockToJoin(const Block & source_block, size_t /*num_rows*/, JoinBuildContext /*context*/)
 {
+    /// The probe reads right rows through the concrete column types (`gatherRightRows` takes a
+    /// String column as `ColumnString`), so representation wrappers are removed here once. The
+    /// output of another join, for one, arrives as `ColumnReplicated`.
+    Block block = source_block;
+    for (auto & column : block)
+        column.column = column.column->convertToFullIfWrapped();
+
     const IColumn & geom_col = *block.getByName(right_geom_col).column;
     const size_t n = block.rows();
 
@@ -417,8 +424,8 @@ bool SpatialRTreeJoin::addBlockToJoin(const Block & block, size_t /*num_rows*/, 
     }
 
     /// Step 2: compute bboxes without holding the lock.
-    /// geom_col is part of the original block (const ref, caller keeps it alive),
-    /// so reads here are safe even while other threads append to right_blocks.
+    /// geom_col is part of the local block, which shares its columns with the copy in
+    /// right_blocks, so reads here are safe even while other threads append to right_blocks.
     std::vector<std::pair<BGBox, RightPos>> local_entries(n);
     for (size_t row = 0; row < n; ++row)
     {
