@@ -270,6 +270,7 @@ public:
             if (context->getSettingsRef()[Setting::executable_udf_sample_process_resources])
                 sampler = std::make_shared<UDFProcessSubtreeSampler>();
             shell_command_source_configuration.sampler = sampler;
+            shell_command_source_configuration.module_symbol_index = configuration.module_symbol_index;
 
             if (coordinator_configuration.is_executable_pool)
             {

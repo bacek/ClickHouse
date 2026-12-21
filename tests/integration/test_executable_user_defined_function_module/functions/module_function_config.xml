@@ -1,0 +1,65 @@
+<functions>
+    <module>
+        <name>worker_pipe</name>
+        <type>executable_pool</type>
+        <format>ColumnBinary</format>
+        <command>module_worker.py pipe</command>
+        <pool_size>1</pool_size>
+    </module>
+    <module>
+        <name>worker_shm</name>
+        <type>executable_pool</type>
+        <format>ColumnBinary</format>
+        <command>module_worker.py shm</command>
+        <transport>shared_memory</transport>
+        <pool_size>1</pool_size>
+    </module>
+    <function>
+        <name>pipe_echo</name>
+        <module>worker_pipe</module>
+        <symbol>echo</symbol>
+        <return_type>UInt64</return_type>
+        <argument><type>UInt64</type><name>value</name></argument>
+    </function>
+    <function>
+        <name>pipe_add_one</name>
+        <module>worker_pipe</module>
+        <symbol>add_one</symbol>
+        <return_type>UInt64</return_type>
+        <argument><type>UInt64</type><name>value</name></argument>
+    </function>
+    <function>
+        <name>pipe_missing</name>
+        <module>worker_pipe</module>
+        <symbol>missing</symbol>
+        <return_type>UInt64</return_type>
+        <argument><type>UInt64</type><name>value</name></argument>
+    </function>
+    <function>
+        <name>shm_echo</name>
+        <module>worker_shm</module>
+        <symbol>echo</symbol>
+        <return_type>UInt64</return_type>
+        <argument><type>UInt64</type><name>value</name></argument>
+    </function>
+    <function>
+        <name>add_one</name>
+        <module>worker_shm</module>
+        <return_type>UInt64</return_type>
+        <argument><type>UInt64</type><name>value</name></argument>
+    </function>
+    <function>
+        <name>bad_with_command</name>
+        <module>worker_pipe</module>
+        <command>module_worker.py pipe</command>
+        <return_type>UInt64</return_type>
+        <argument><type>UInt64</type><name>value</name></argument>
+    </function>
+    <function>
+        <name>bad_unknown_module</name>
+        <module>no_such_module</module>
+        <symbol>echo</symbol>
+        <return_type>UInt64</return_type>
+        <argument><type>UInt64</type><name>value</name></argument>
+    </function>
+</functions>

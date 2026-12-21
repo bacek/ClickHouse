@@ -1,0 +1,7 @@
+<clickhouse>
+    <profiles>
+        <default>
+            <allow_experimental_column_binary_format>1</allow_experimental_column_binary_format>
+        </default>
+    </profiles>
+</clickhouse>

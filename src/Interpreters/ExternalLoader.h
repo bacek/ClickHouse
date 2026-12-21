@@ -32,6 +32,9 @@ struct ExternalLoaderConfigSettings
     std::string external_name;
     std::string external_database;
     std::string external_uuid;
+    /// Other top-level nodes a configuration file may contain next to the objects, such as shared
+    /// definitions that objects refer to. They are not loaded as objects and not reported as unknown.
+    std::vector<std::string> other_nodes = {};
 };
 
 /** Interface for manage user-defined objects.
@@ -246,6 +249,12 @@ protected:
     /// Returns whether the object must be reloaded after a specified change in its configuration.
     [[nodiscard]] virtual bool doesConfigChangeRequiresReloadingObject(const Poco::Util::AbstractConfiguration & /* old_config */, const String & /* old_key_in_config */,
                                                          const Poco::Util::AbstractConfiguration & /* new_config */, const String & /* new_key_in_config */) const { return true; /* always reload */ }
+
+    /// Returns whether an object's configuration is unchanged. An object whose definition depends on
+    /// other nodes of its file, see `ExternalLoaderConfigSettings::other_nodes`, compares them too.
+    [[nodiscard]] virtual bool isSameObjectConfiguration(
+        const Poco::Util::AbstractConfiguration & old_config, const String & old_key_in_config,
+        const Poco::Util::AbstractConfiguration & new_config, const String & new_key_in_config) const;
 
     /// Updates the object from the configuration without reloading as much as possible.
     virtual void updateObjectFromConfigWithoutReloading(

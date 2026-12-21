@@ -1,5 +1,6 @@
 #include <Interpreters/ExternalLoader.h>
 
+#include <algorithm>
 #include <mutex>
 #include <unordered_set>
 #include <base/chrono_io.h>
@@ -299,7 +300,8 @@ private:
             {
                 if (!startsWith(key, settings.external_config))
                 {
-                    if (!startsWith(key, "comment") && !startsWith(key, "include_from"))
+                    bool is_other_node = std::ranges::any_of(settings.other_nodes, [&](const std::string & node) { return startsWith(key, node); });
+                    if (!is_other_node && !startsWith(key, "comment") && !startsWith(key, "include_from"))
                         LOG_WARNING(log, "{}: file contains unknown node '{}', expected '{}'", path, key, settings.external_config);
                     continue;
                 }
@@ -487,7 +489,7 @@ public:
                 auto previous_config = info.config;
                 info.config = new_config;
 
-                bool config_changed = !isSameConfiguration(*previous_config->config, previous_config->key_in_config, *new_config->config, new_config->key_in_config);
+                bool config_changed = !external_loader.isSameObjectConfiguration(*previous_config->config, previous_config->key_in_config, *new_config->config, new_config->key_in_config);
                 if (config_changed)
                 {
                     if (info.object)
@@ -1765,6 +1767,13 @@ void ExternalLoader::reloadConfig(const String & repository_name) const
 void ExternalLoader::reloadConfig(const String & repository_name, const String & path) const
 {
     loading_dispatcher->setConfiguration([&] { return config_files_reader->read(repository_name, path); });
+}
+
+bool ExternalLoader::isSameObjectConfiguration(
+    const Poco::Util::AbstractConfiguration & old_config, const String & old_key_in_config,
+    const Poco::Util::AbstractConfiguration & new_config, const String & new_key_in_config) const
+{
+    return isSameConfiguration(old_config, old_key_in_config, new_config, new_key_in_config);
 }
 
 ExternalLoader::LoadableMutablePtr ExternalLoader::createOrCloneObject(

@@ -1,7 +1,7 @@
 /// Reads a child process's stdout and stderr and writes its stdin, multiplexing the three with
 /// `poll`. Windows has no `poll` for pipes - the nearest thing is `WaitForMultipleObjects` on
 /// handles - and, more to the point, `ShellCommand` cannot start a child there at all, so nothing
-/// can reach this. The two out-of-line members are defined so that the executable table function
+/// can reach this. The out-of-line members are defined so that the executable table function
 /// and dictionaries, which do get built, still link.
 #if defined(OS_WINDOWS)
 
@@ -43,6 +43,12 @@ ColumnPtr ShellCommandSourceCoordinator::executeOverSharedMemory(
     const ShellCommandSourceConfiguration & source_configuration)
 {
     UNUSED(arguments, arguments_block, result_type, context, source_configuration);
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows (command: {})", command);
+}
+
+std::vector<UInt8> ShellCommandSourceCoordinator::probeModuleSymbols(const std::string & command, const VectorWithMemoryTracking<std::string> & arguments)
+{
+    UNUSED(arguments);
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows (command: {})", command);
 }
 
@@ -113,6 +119,7 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace Setting
@@ -1009,11 +1016,156 @@ namespace
 
 }
 
+namespace
+{
+
+/// Sends or receives exactly `size` bytes of a shared memory control message.
+void exchangeControlMessage(int fd, uint8_t * message, size_t size, size_t timeout_milliseconds, bool is_write)
+{
+    size_t done = 0;
+    while (done < size)
+    {
+        if (!pollFd(fd, timeout_milliseconds, is_write ? POLLOUT : POLLIN))
+            throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Pipe {} timeout exceeded {} milliseconds", is_write ? "write" : "read", timeout_milliseconds);
+
+        ssize_t res = is_write ? ::write(fd, message + done, size - done) : ::read(fd, message + done, size - done);
+        if (res > 0)
+            done += static_cast<size_t>(res);
+        else if (res == 0)
+            throw Exception(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Executable closed its stdout in the middle of a shared memory exchange");
+        else if (errno != EINTR && errno != EAGAIN)
+            throw ErrnoException(
+                is_write ? ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR : ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR,
+                "Cannot {} a shared memory control message", is_write ? "write" : "read");
+    }
+}
+
+/// The descriptor a pool process of the shared memory transport finds its region at.
+constexpr int SHARED_MEMORY_FD = 3;
+
+constexpr char MODULE_HANDSHAKE_MAGIC[8] = {'C', 'H', 'U', 'D', 'F', 'M', 'O', 'D'};
+constexpr UInt32 MODULE_PROTOCOL_VERSION = 1;
+
+void appendLittleEndian(std::string & message, UInt32 value)
+{
+    for (size_t i = 0; i < sizeof(value); ++i)
+        message.push_back(static_cast<char>((value >> (8 * i)) & 0xFF));
+}
+
+/// Sends the symbol table to a freshly started module process and returns its answer: one flag per
+/// symbol, 1 if the process can run it.
+std::vector<UInt8> exchangeModuleSymbols(
+    ShellCommand & process, const std::vector<std::string> & symbols, size_t write_timeout_milliseconds, size_t read_timeout_milliseconds)
+{
+    std::string message(MODULE_HANDSHAKE_MAGIC, sizeof(MODULE_HANDSHAKE_MAGIC));
+    appendLittleEndian(message, MODULE_PROTOCOL_VERSION);
+    appendLittleEndian(message, static_cast<UInt32>(symbols.size()));
+    for (const auto & symbol : symbols)
+    {
+        appendLittleEndian(message, static_cast<UInt32>(symbol.size()));
+        message += symbol;
+    }
+    exchangeControlMessage(process.in.getFD(), reinterpret_cast<uint8_t *>(message.data()), message.size(), write_timeout_milliseconds, true);
+
+    std::vector<UInt8> accepted(symbols.size());
+    exchangeControlMessage(process.out.getFD(), reinterpret_cast<uint8_t *>(accepted.data()), accepted.size(), read_timeout_milliseconds, false);
+    return accepted;
+}
+
+/// Lists the symbols a process rejected although the probe of its module accepted them.
+std::string listNewlyRejectedSymbols(const std::vector<std::string> & symbols, const std::vector<UInt8> & accepted, const std::vector<UInt8> & probed)
+{
+    std::string rejected;
+    for (size_t i = 0; i < symbols.size(); ++i)
+    {
+        if (accepted[i] == 1 || (i < probed.size() && probed[i] != 1))
+            continue;
+        if (!rejected.empty())
+            rejected += ", ";
+        rejected += symbols[i];
+    }
+    return rejected;
+}
+
+/// Writes the module symbol index before every chunk the output format writes to a pool process.
+class SendingModuleSymbolTransform final : public ISimpleTransform
+{
+public:
+    SendingModuleSymbolTransform(SharedHeader header, WriteBuffer & buffer_, UInt32 symbol_index_)
+        : ISimpleTransform(header, header, false)
+        , buffer(buffer_)
+        , symbol_index(symbol_index_)
+    {
+    }
+
+    String getName() const override { return "SendingModuleSymbolTransform"; }
+
+protected:
+    void transform(Chunk &) override
+    {
+        writeBinaryLittleEndian(symbol_index, buffer);
+    }
+
+private:
+    WriteBuffer & buffer;
+    const UInt32 symbol_index;
+};
+
+}
+
 ShellCommandSourceCoordinator::ShellCommandSourceCoordinator(const Configuration & configuration_)
     : configuration(configuration_)
 {
     if (configuration.is_executable_pool)
         process_pool = std::make_shared<ProcessPool>(configuration.pool_size ? configuration.pool_size : std::numeric_limits<size_t>::max());
+}
+
+std::unique_ptr<ShellCommand> ShellCommandSourceCoordinator::startPoolProcess(
+    ShellCommand::Config command_config, ShellCommandHolder & holder, std::vector<UInt8> * accepted_symbols) const
+{
+    if (configuration.shared_memory_transport)
+    {
+        holder.shared_memory = std::make_unique<SharedMemoryRegion>();
+        command_config.inherited_fds = {{SHARED_MEMORY_FD, holder.shared_memory->getFD()}};
+    }
+
+    auto process = configuration.execute_direct ? ShellCommand::executeDirect(command_config) : ShellCommand::execute(command_config);
+    if (configuration.module_symbols.empty())
+        return process;
+
+    std::vector<UInt8> accepted = exchangeModuleSymbols(
+        *process, configuration.module_symbols, configuration.command_write_timeout_milliseconds, configuration.command_read_timeout_milliseconds);
+    if (accepted_symbols)
+    {
+        *accepted_symbols = std::move(accepted);
+        return process;
+    }
+
+    std::string rejected = listNewlyRejectedSymbols(configuration.module_symbols, accepted, probed_symbols);
+    if (!rejected.empty())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Executable {} cannot run the module symbols {}", command_config.command, rejected);
+    return process;
+}
+
+std::vector<UInt8> ShellCommandSourceCoordinator::probeModuleSymbols(const std::string & command, const VectorWithMemoryTracking<std::string> & arguments)
+{
+    if (configuration.module_symbols.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Probing the symbols of {}, which is not a module", command);
+
+    ShellCommand::Config command_config(command);
+    command_config.arguments = arguments;
+    command_config.pipe_capacity = configuration.command_pipe_capacity;
+    command_config.terminate_in_destructor_strategy
+        = ShellCommand::DestructorStrategy{true /*terminate_in_destructor*/, SIGTERM, configuration.command_termination_timeout_seconds};
+    command_config.register_in_udf_process_registry = configuration.is_user_defined_function;
+
+    ShellCommandHolder holder([](ShellCommandHolder &) -> std::unique_ptr<ShellCommand> { return nullptr; });
+    std::vector<UInt8> accepted;
+    auto process = startPoolProcess(command_config, holder, &accepted);
+    /// End of input tells the process to exit; the destructor terminates it if it does not.
+    process->in.close();
+    probed_symbols = accepted;
+    return accepted;
 }
 
 Pipe ShellCommandSourceCoordinator::createPipe(
@@ -1049,17 +1201,14 @@ Pipe ShellCommandSourceCoordinator::createPipe(
     bool is_executable_pool = (process_pool != nullptr);
     if (is_executable_pool)
     {
-        bool execute_direct = configuration.execute_direct;
-
+        /// The builder runs only inside this coordinator's methods, which outlive it.
         bool result = process_pool->tryBorrowObject(
             process_holder,
-            [command_config, execute_direct]()
+            [this, command_config]()
             {
-                ShellCommandHolder::ShellCommandBuilderFunc func = [command_config, execute_direct](ShellCommandHolder &) mutable
+                ShellCommandHolder::ShellCommandBuilderFunc func = [this, command_config](ShellCommandHolder & holder)
                 {
-                    if (execute_direct)
-                        return ShellCommand::executeDirect(command_config);
-                    return ShellCommand::execute(command_config);
+                    return startPoolProcess(command_config, holder);
                 };
 
                 return std::make_unique<ShellCommandHolder>(std::move(func));
@@ -1160,6 +1309,15 @@ Pipe ShellCommandSourceCoordinator::createPipe(
             input_pipes[i].addTransform(std::move(transform));
         }
 
+        if (!configuration.module_symbols.empty())
+        {
+            if (!source_configuration.module_symbol_index)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "A call of module {} names no symbol", command);
+            auto transform = std::make_shared<SendingModuleSymbolTransform>(
+                input_pipes[i].getSharedHeader(), *out->getWriteBufferPtr(), *source_configuration.module_symbol_index);
+            input_pipes[i].addTransform(std::move(transform));
+        }
+
         auto num_streams = input_pipes[i].maxParallelStreams();
         auto pipeline = std::make_shared<QueryPipeline>(std::move(input_pipes[i]));
         pipeline->setNumThreads(num_streams);
@@ -1198,32 +1356,6 @@ Pipe ShellCommandSourceCoordinator::createPipe(
     return Pipe(std::move(source));
 }
 
-namespace
-{
-
-/// Sends or receives exactly `size` bytes of a shared memory control message.
-void exchangeControlMessage(int fd, uint8_t * message, size_t size, size_t timeout_milliseconds, bool is_write)
-{
-    size_t done = 0;
-    while (done < size)
-    {
-        if (!pollFd(fd, timeout_milliseconds, is_write ? POLLOUT : POLLIN))
-            throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Pipe {} timeout exceeded {} milliseconds", is_write ? "write" : "read", timeout_milliseconds);
-
-        ssize_t res = is_write ? ::write(fd, message + done, size - done) : ::read(fd, message + done, size - done);
-        if (res > 0)
-            done += static_cast<size_t>(res);
-        else if (res == 0)
-            throw Exception(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Executable closed its stdout in the middle of a shared memory exchange");
-        else if (errno != EINTR && errno != EAGAIN)
-            throw ErrnoException(
-                is_write ? ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR : ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR,
-                "Cannot {} a shared memory control message", is_write ? "write" : "read");
-    }
-}
-
-}
-
 ColumnPtr ShellCommandSourceCoordinator::executeOverSharedMemory(
     const std::string & command,
     const VectorWithMemoryTracking<std::string> & arguments,
@@ -1235,27 +1367,24 @@ ColumnPtr ShellCommandSourceCoordinator::executeOverSharedMemory(
     if (!process_pool || configuration.format != "ColumnBinary")
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Shared memory transport needs an executable pool in the ColumnBinary format");
 
-    static constexpr int SHARED_MEMORY_FD = 3;
-
     ShellCommand::Config command_config(command);
     command_config.arguments = arguments;
     command_config.terminate_in_destructor_strategy
         = ShellCommand::DestructorStrategy{true /*terminate_in_destructor*/, SIGTERM, configuration.command_termination_timeout_seconds};
     command_config.register_in_udf_process_registry = configuration.is_user_defined_function;
-    bool execute_direct = configuration.execute_direct;
 
+    if (!configuration.module_symbols.empty() && !source_configuration.module_symbol_index)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A call of module {} names no symbol", command);
+
+    /// The builder runs only inside this coordinator's methods, which outlive it.
     std::unique_ptr<ShellCommandHolder> process_holder;
     bool borrowed = process_pool->tryBorrowObject(
         process_holder,
-        [command_config, execute_direct]()
+        [this, command_config]()
         {
-            ShellCommandHolder::ShellCommandBuilderFunc func = [command_config, execute_direct](ShellCommandHolder & holder) mutable
+            ShellCommandHolder::ShellCommandBuilderFunc func = [this, command_config](ShellCommandHolder & holder)
             {
-                holder.shared_memory = std::make_unique<SharedMemoryRegion>();
-                command_config.inherited_fds = {{SHARED_MEMORY_FD, holder.shared_memory->getFD()}};
-                if (execute_direct)
-                    return ShellCommand::executeDirect(command_config);
-                return ShellCommand::execute(command_config);
+                return startPoolProcess(command_config, holder);
             };
             return std::make_unique<ShellCommandHolder>(std::move(func));
         },
@@ -1328,8 +1457,9 @@ ColumnPtr ShellCommandSourceCoordinator::executeOverSharedMemory(
             frame_buffer.cancel();
         }
 
-        uint64_t request[2] = {region.size(), frame_size};
-        exchangeControlMessage(spawned->in.getFD(), reinterpret_cast<uint8_t *>(request), sizeof(request), configuration.command_write_timeout_milliseconds, true);
+        uint64_t request[3] = {region.size(), frame_size, source_configuration.module_symbol_index.value_or(0)};
+        const size_t request_size = configuration.module_symbols.empty() ? 2 * sizeof(uint64_t) : sizeof(request);
+        exchangeControlMessage(spawned->in.getFD(), reinterpret_cast<uint8_t *>(request), request_size, configuration.command_write_timeout_milliseconds, true);
         if (source_configuration.sampler)
             source_configuration.sampler->recordInputBytes(frame_size);
 
