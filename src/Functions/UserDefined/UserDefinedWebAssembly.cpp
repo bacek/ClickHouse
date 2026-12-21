@@ -1955,6 +1955,7 @@ private:
             const BatchMeasurer measure_wire = [&](
                 const ColumnsWithTypeAndName & batch_cols, size_t start_idx, size_t length,
                 const VectorWithMemoryTracking<size_t> & declared_positions)
+                -> size_t
             {
                 /// `prepared_block` holds every argument in declared order, so it can only answer
                 /// for that same list - `chooseBatchRows` also measures subsets of the arguments
