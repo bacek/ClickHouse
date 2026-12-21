@@ -34,6 +34,18 @@ Pipe ShellCommandSourceCoordinator::createPipe(
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows (command: {})", command);
 }
 
+ColumnPtr ShellCommandSourceCoordinator::executeOverSharedMemory(
+    const std::string & command,
+    const VectorWithMemoryTracking<std::string> & arguments,
+    const Block & arguments_block,
+    const DataTypePtr & result_type,
+    ContextPtr context,
+    const ShellCommandSourceConfiguration & source_configuration)
+{
+    UNUSED(arguments, arguments_block, result_type, context, source_configuration);
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows (command: {})", command);
+}
+
 }
 
 #else
@@ -55,7 +67,12 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 #include <Common/scope_guard_safe.h>
 
 #include <IO/WriteHelpers.h>
+#include <IO/WriteBufferSendsWorkingBuffer.h>
+#include <IO/NullWriteBuffer.h>
 #include <IO/ReadHelpers.h>
+#include <Formats/ColumnBinaryWire.h>
+#include <Formats/FormatFactory.h>
+#include <Core/Settings.h>
 
 #include <Interpreters/Context.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
@@ -70,6 +87,15 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 #include <csignal>
 #include <ranges>
 
+#include <sys/mman.h>
+#include <sys/stat.h>
+#if defined(OS_LINUX)
+#include <sys/syscall.h>
+#include <linux/memfd.h>
+#else
+#include <filesystem>
+#endif
+
 
 namespace DB
 {
@@ -82,6 +108,16 @@ namespace ErrorCodes
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
     extern const int CANNOT_FCNTL;
     extern const int CANNOT_POLL;
+    extern const int CANNOT_ALLOCATE_MEMORY;
+    extern const int CANNOT_FSTAT;
+    extern const int INCORRECT_DATA;
+    extern const int NOT_IMPLEMENTED;
+    extern const int BAD_ARGUMENTS;
+}
+
+namespace Setting
+{
+    extern const SettingsUInt64 executable_udf_max_shared_memory_bytes;
 }
 
 static bool tryMakeFdNonBlocking(int fd)
@@ -436,7 +472,7 @@ private:
     std::optional<String> stderr_full_output;  /// For THROW mode: accumulate stderr up to MAX_STDERR_SIZE
 };
 
-class TimeoutWriteBufferFromFileDescriptor : public BufferWithOwnMemory<WriteBuffer>
+class TimeoutWriteBufferFromFileDescriptor : public BufferWithOwnMemory<WriteBuffer>, public WriteBufferSendsWorkingBuffer
 {
 public:
     explicit TimeoutWriteBufferFromFileDescriptor(int fd_, size_t timeout_milliseconds_, UDFProcessSubtreeSampler * sampler_)
@@ -492,10 +528,104 @@ private:
     UDFProcessSubtreeSampler * sampler;
 };
 
+/// The memory a pool process shares with ClickHouse for `executeOverSharedMemory`, mapped into
+/// both. Either side may grow it; the other remaps on the next exchange.
+///
+/// On Linux it is a memfd. Elsewhere it is a file in the temporary directory, unlinked as soon as
+/// it is created so nothing is left behind: POSIX shared memory objects cannot back it, because
+/// macOS lets `ftruncate` size such an object only once and the region has to grow.
+class SharedMemoryRegion
+{
+public:
+    SharedMemoryRegion()
+    {
+#if defined(OS_LINUX)
+        int created = static_cast<int>(syscall(SYS_memfd_create, "clickhouse-udf", MFD_CLOEXEC));
+        if (created == -1)
+            throw ErrnoException(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Cannot create a shared memory region for an executable UDF");
+#else
+        std::string path = (std::filesystem::temp_directory_path() / "clickhouse-udf-XXXXXX").string();
+        int created = ::mkostemp(path.data(), O_CLOEXEC);
+        if (created == -1)
+            throw ErrnoException(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Cannot create a shared memory file {} for an executable UDF", path);
+        if (-1 == ::unlink(path.c_str()))
+        {
+            [[maybe_unused]] int err = ::close(created);
+            throw ErrnoException(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Cannot unlink the shared memory file {}", path);
+        }
+#endif
+        /// Keep it clear of the low descriptors `ShellCommand` sets up in the child, so no `dup2` there replaces it.
+        fd = fcntl(created, F_DUPFD_CLOEXEC, 16);
+        [[maybe_unused]] int err = ::close(created);
+        if (fd == -1)
+            throw ErrnoException(ErrorCodes::CANNOT_FCNTL, "Cannot duplicate a shared memory descriptor");
+    }
+
+    ~SharedMemoryRegion()
+    {
+        if (data)
+            ::munmap(data, mapped_size);
+        ::close(fd);
+    }
+
+    SharedMemoryRegion(const SharedMemoryRegion &) = delete;
+    SharedMemoryRegion & operator=(const SharedMemoryRegion &) = delete;
+
+    [[nodiscard]] int getFD() const { return fd; }
+    [[nodiscard]] size_t size() const { return mapped_size; }
+    [[nodiscard]] uint8_t * begin() const { return data; }
+
+    /// Grows the region to hold at least `size` bytes.
+    void reserve(size_t size)
+    {
+        if (size <= mapped_size)
+            return;
+        size_t new_size = std::max<size_t>(mapped_size * 2, 1_MiB);
+        while (new_size < size)
+            new_size *= 2;
+        if (-1 == ::ftruncate(fd, static_cast<off_t>(new_size)))
+            throw ErrnoException(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Cannot grow a shared memory region to {} bytes", new_size);
+        map(new_size);
+    }
+
+    /// Maps the bytes the process added by growing the region.
+    void refresh()
+    {
+        struct stat st{};
+        if (-1 == ::fstat(fd, &st))
+            throw ErrnoException(ErrorCodes::CANNOT_FSTAT, "Cannot stat a shared memory region");
+        if (static_cast<size_t>(st.st_size) > mapped_size)
+            map(static_cast<size_t>(st.st_size));
+    }
+
+private:
+    void map(size_t new_size)
+    {
+#if defined(OS_LINUX)
+        void * mapped = data
+            ? ::mremap(data, mapped_size, new_size, MREMAP_MAYMOVE)
+            : ::mmap(nullptr, new_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+#else
+        /// No `mremap`: map the new size first, so a failure leaves the old mapping in place.
+        void * mapped = ::mmap(nullptr, new_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (mapped != MAP_FAILED && data)
+            ::munmap(data, mapped_size);
+#endif
+        if (mapped == MAP_FAILED)
+            throw ErrnoException(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Cannot map {} bytes of a shared memory region", new_size);
+        data = static_cast<uint8_t *>(mapped);
+        mapped_size = new_size;
+    }
+
+    int fd = -1;
+    uint8_t * data = nullptr;
+    size_t mapped_size = 0;
+};
+
 class ShellCommandHolder
 {
 public:
-    using ShellCommandBuilderFunc = std::function<std::unique_ptr<ShellCommand>()>;
+    using ShellCommandBuilderFunc = std::function<std::unique_ptr<ShellCommand>(ShellCommandHolder &)>;
 
     explicit ShellCommandHolder(ShellCommandBuilderFunc && func_)
         : func(std::move(func_))
@@ -506,13 +636,16 @@ public:
         if (returned_command)
             return std::move(returned_command);
 
-        return func();
+        return func(*this);
     }
 
     void returnCommand(std::unique_ptr<ShellCommand> command)
     {
         returned_command = std::move(command);
     }
+
+    /// Set by the builder of a process that uses `executeOverSharedMemory`; lives as long as that process.
+    std::unique_ptr<SharedMemoryRegion> shared_memory;
 
 private:
     std::unique_ptr<ShellCommand> returned_command;
@@ -922,7 +1055,7 @@ Pipe ShellCommandSourceCoordinator::createPipe(
             process_holder,
             [command_config, execute_direct]()
             {
-                ShellCommandHolder::ShellCommandBuilderFunc func = [command_config, execute_direct]() mutable
+                ShellCommandHolder::ShellCommandBuilderFunc func = [command_config, execute_direct](ShellCommandHolder &) mutable
                 {
                     if (execute_direct)
                         return ShellCommand::executeDirect(command_config);
@@ -1063,6 +1196,204 @@ Pipe ShellCommandSourceCoordinator::createPipe(
         process_pool);
 
     return Pipe(std::move(source));
+}
+
+namespace
+{
+
+/// Sends or receives exactly `size` bytes of a shared memory control message.
+void exchangeControlMessage(int fd, uint8_t * message, size_t size, size_t timeout_milliseconds, bool is_write)
+{
+    size_t done = 0;
+    while (done < size)
+    {
+        if (!pollFd(fd, timeout_milliseconds, is_write ? POLLOUT : POLLIN))
+            throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Pipe {} timeout exceeded {} milliseconds", is_write ? "write" : "read", timeout_milliseconds);
+
+        ssize_t res = is_write ? ::write(fd, message + done, size - done) : ::read(fd, message + done, size - done);
+        if (res > 0)
+            done += static_cast<size_t>(res);
+        else if (res == 0)
+            throw Exception(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Executable closed its stdout in the middle of a shared memory exchange");
+        else if (errno != EINTR && errno != EAGAIN)
+            throw ErrnoException(
+                is_write ? ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR : ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR,
+                "Cannot {} a shared memory control message", is_write ? "write" : "read");
+    }
+}
+
+}
+
+ColumnPtr ShellCommandSourceCoordinator::executeOverSharedMemory(
+    const std::string & command,
+    const VectorWithMemoryTracking<std::string> & arguments,
+    const Block & arguments_block,
+    const DataTypePtr & result_type,
+    ContextPtr context,
+    const ShellCommandSourceConfiguration & source_configuration)
+{
+    if (!process_pool || configuration.format != "ColumnBinary")
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Shared memory transport needs an executable pool in the ColumnBinary format");
+
+    static constexpr int SHARED_MEMORY_FD = 3;
+
+    ShellCommand::Config command_config(command);
+    command_config.arguments = arguments;
+    command_config.terminate_in_destructor_strategy
+        = ShellCommand::DestructorStrategy{true /*terminate_in_destructor*/, SIGTERM, configuration.command_termination_timeout_seconds};
+    command_config.register_in_udf_process_registry = configuration.is_user_defined_function;
+    bool execute_direct = configuration.execute_direct;
+
+    std::unique_ptr<ShellCommandHolder> process_holder;
+    bool borrowed = process_pool->tryBorrowObject(
+        process_holder,
+        [command_config, execute_direct]()
+        {
+            ShellCommandHolder::ShellCommandBuilderFunc func = [command_config, execute_direct](ShellCommandHolder & holder) mutable
+            {
+                holder.shared_memory = std::make_unique<SharedMemoryRegion>();
+                command_config.inherited_fds = {{SHARED_MEMORY_FD, holder.shared_memory->getFD()}};
+                if (execute_direct)
+                    return ShellCommand::executeDirect(command_config);
+                return ShellCommand::execute(command_config);
+            };
+            return std::make_unique<ShellCommandHolder>(std::move(func));
+        },
+        configuration.max_command_execution_time_seconds * 1000);
+
+    if (source_configuration.sampler)
+        source_configuration.sampler->recordPoolWaitDone();
+
+    if (!borrowed)
+        throw Exception(
+            ErrorCodes::TIMEOUT_EXCEEDED,
+            "Could not get process from pool, max command execution timeout exceeded {} seconds",
+            configuration.max_command_execution_time_seconds);
+
+    /// A process that failed an exchange may have left the region or its pipes in any state, so it
+    /// is not returned: the holder goes back empty and the next borrower starts a new process.
+    std::unique_ptr<ShellCommand> process;
+    SCOPE_EXIT_SAFE({
+        if (process)
+            process_holder->returnCommand(std::move(process));
+        else
+            process_holder->shared_memory.reset();
+        process_pool->returnObject(std::move(process_holder));
+    });
+
+    auto spawned = process_holder->buildCommand();
+    SharedMemoryRegion & region = *process_holder->shared_memory;
+
+    if (source_configuration.sampler)
+    {
+        try
+        {
+            source_configuration.sampler->recordPidAcquired(spawned->getPid());
+        }
+        catch (...)
+        {
+            tryLogCurrentException("ShellCommandSource");
+        }
+    }
+
+    const size_t rows = arguments_block.rows();
+    const size_t max_frame_bytes = context->getSettingsRef()[Setting::executable_udf_max_shared_memory_bytes];
+    if (max_frame_bytes == 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting executable_udf_max_shared_memory_bytes must be greater than 0");
+
+    Block empty_header = arguments_block.cloneEmpty();
+    /// Built once per block: `getOutputFormat` would otherwise derive them from the query settings
+    /// for every format it creates.
+    const std::optional<FormatSettings> format_settings = getFormatSettings(context);
+
+    NullWriteBuffer probe_buffer;
+    auto probe = context->getOutputFormat(configuration.format, probe_buffer, empty_header, format_settings);
+    auto frame_size_of = [&](size_t offset, size_t length)
+    {
+        std::optional<uint64_t> size = probe->precomputeSerializedSize(arguments_block, offset, length);
+        if (!size)
+            throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Shared memory transport cannot size the ColumnBinary frame in advance");
+        return *size;
+    };
+
+    /// Sends rows [offset, offset + length) as one frame and returns the process's result column.
+    auto call = [&](size_t offset, size_t length, uint64_t frame_size) -> ColumnPtr
+    {
+        region.reserve(frame_size);
+        {
+            WriteBufferFromPointer frame_buffer(reinterpret_cast<char *>(region.begin()), frame_size);
+            auto out = context->getOutputFormat(configuration.format, frame_buffer, empty_header, format_settings);
+            out->writeRowRange(arguments_block, offset, length);
+            out->finalize();
+            frame_buffer.cancel();
+        }
+
+        uint64_t request[2] = {region.size(), frame_size};
+        exchangeControlMessage(spawned->in.getFD(), reinterpret_cast<uint8_t *>(request), sizeof(request), configuration.command_write_timeout_milliseconds, true);
+        if (source_configuration.sampler)
+            source_configuration.sampler->recordInputBytes(frame_size);
+
+        uint64_t reply[2] = {};
+        exchangeControlMessage(spawned->out.getFD(), reinterpret_cast<uint8_t *>(reply), sizeof(reply), configuration.command_read_timeout_milliseconds, false);
+        const auto [result_offset, result_size] = reply;
+
+        region.refresh();
+        if (result_offset > region.size() || result_size > region.size() - result_offset)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Executable returned a result at [{}, {}) outside its shared memory region of {} bytes",
+                result_offset, result_offset + result_size, region.size());
+        if (source_configuration.sampler)
+            source_configuration.sampler->recordOutputBytes(result_size);
+
+        return ColumnBinaryWire::readColumnarOutput({region.begin() + result_offset, result_size}, result_type, length);
+    };
+
+    ColumnPtr result;
+    MutableColumnPtr parts;
+    if (rows == 0)
+        result = result_type->createColumn();
+    for (size_t offset = 0; offset < rows;)
+    {
+        size_t length = rows - offset;
+        uint64_t frame_size = frame_size_of(offset, length);
+        /// Halving converges in a few steps and never goes below one row.
+        while (frame_size > max_frame_bytes && length > 1)
+        {
+            length /= 2;
+            frame_size = frame_size_of(offset, length);
+        }
+
+        ColumnPtr part = call(offset, length, frame_size);
+        if (length == rows)
+        {
+            result = std::move(part);
+            break;
+        }
+        if (!parts)
+        {
+            parts = result_type->createColumn();
+            parts->reserve(rows);
+        }
+        parts->insertRangeFrom(*part, 0, part->size());
+        offset += length;
+        if (offset == rows)
+            result = std::move(parts);
+    }
+
+    if (source_configuration.sampler)
+    {
+        try
+        {
+            source_configuration.sampler->recordReleased();
+        }
+        catch (...)
+        {
+            tryLogCurrentException("ShellCommandSource");
+        }
+    }
+
+    process = std::move(spawned);
+    return result;
 }
 
 }

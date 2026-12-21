@@ -6,14 +6,19 @@
 #include <Formats/FormatSettings.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
 
 #include <Common/typeid_cast.h>
 #include <Common/Exception.h>
+#include <Common/scope_guard_safe.h>
 #include <Formats/ColumnBinaryWire.h>
+#include <IO/WriteBufferSendsWorkingBuffer.h>
 
 #include <limits>
+#include <memory>
 
 namespace DB
 {
@@ -53,6 +58,18 @@ void ColumnBinaryOutputFormat::checkColumnStructure(size_t i, const IColumn & co
         ? static_cast<const ColumnConst &>(column).getDataColumn()
         : column;
     const auto & expected_type = header_->getByPosition(i).type;
+    /// A `LowCardinality` column widens its index (UInt8 to UInt16 and on) as its dictionary grows,
+    /// which `structureEquals` counts as a different structure; the wire records the width per frame.
+    /// Compare the dictionaries only.
+    if (const auto * lc_type = typeid_cast<const DataTypeLowCardinality *>(expected_type.get()))
+    {
+        const auto * lc_column = typeid_cast<const ColumnLowCardinality *>(&actual);
+        if (!lc_column || !lc_column->getDictionary().getNestedColumn()->structureEquals(*lc_type->getDictionaryType()->createColumn()))
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "ColumnBinary: column {} is {}, which does not match the declared type {}",
+                i, actual.getName(), expected_type->getName());
+        return;
+    }
     if (!actual.structureEquals(*expected_type->createColumn()))
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "ColumnBinary: column {} is {}, which does not match the declared type {}",
@@ -177,6 +194,29 @@ void ColumnBinaryOutputFormat::checkRowCount(size_t rows) const
             rows, std::numeric_limits<uint32_t>::max());
 }
 
+namespace
+{
+
+/// Writes a frame built outside `out`. A buffer that sends its working buffer as is gets the frame
+/// as its working buffer for one `next()`, which saves copying it into the buffer's own memory.
+void writeBuiltFrame(WriteBuffer & out, uint8_t * frame, size_t size)
+{
+    if (!dynamic_cast<WriteBufferSendsWorkingBuffer *>(&out))
+    {
+        out.write(reinterpret_cast<char *>(frame), size);
+        return;
+    }
+
+    out.next();
+    auto own_memory = out.buffer();
+    SCOPE_EXIT_SAFE(out.set(own_memory.begin(), own_memory.size()));
+    out.set(reinterpret_cast<char *>(frame), size);
+    out.position() += size;
+    out.next();
+}
+
+}
+
 void ColumnBinaryOutputFormat::writeFrame(Columns columns, size_t row_offset, size_t rows)
 {
     uint32_t num_rows = static_cast<uint32_t>(rows);
@@ -224,30 +264,26 @@ void ColumnBinaryOutputFormat::writeFrame(Columns columns, size_t row_offset, si
             actual, is_const, is_nullable, col_rows, cursor, descs[i], &gaps, col_offsets[i]);
     }
 
-    // Get write destination: use the pre-allocated region in out when available,
-    // otherwise fall back to a temporary buffer (e.g. when the caller did not
-    // pre-allocate via precomputeSerializedSize, such as in tests or the legacy
-    // IOutputFormat::write() compatibility path).
-    std::vector<uint8_t> tmp_buf;
+    // Get write destination: the pre-allocated region in out when available, otherwise a
+    // scratch buffer (a frame larger than out's buffer, e.g. on a pipe to an executable UDF,
+    // or a caller that did not pre-allocate via precomputeSerializedSize).
+    std::unique_ptr<uint8_t[]> scratch;
     uint8_t * buf = nullptr;
     bool use_prealloc = !disable_preallocation_ && out.available() >= cursor;
-    if (!use_prealloc)
-    {
-        tmp_buf.resize(cursor);
-        buf = tmp_buf.data();
-    }
+    if (use_prealloc)
+        buf = reinterpret_cast<uint8_t *>(out.position());
     else
     {
-        // Unlike tmp_buf (std::vector::resize value-initializes to 0), the
-        // WriteBuffer's internal buffer is not zeroed. Every byte a descriptor
-        // points at is overwritten below, so the only bytes that would leak
-        // uninitialized memory are the alignment padding gaps writeColData
-        // never touches - and the layout pass recorded exactly those. Zeroing
-        // them instead of the whole frame keeps this to a few bytes per column.
-        buf = reinterpret_cast<uint8_t *>(out.position());
-        for (const auto & [gap_offset, gap_size] : gaps)
-            std::memset(buf + gap_offset, 0, gap_size);
+        scratch.reset(new uint8_t[cursor]); // NOLINT(modernize-make-unique): left uninitialized on purpose
+        buf = scratch.get();
     }
+
+    // Neither destination is zeroed. Every byte a descriptor points at is overwritten
+    // below, so the only bytes that would leak uninitialized memory are the alignment
+    // padding gaps writeColData never touches - and the layout pass recorded exactly
+    // those. Zeroing them instead of the whole frame keeps this to a few bytes per column.
+    for (const auto & [gap_offset, gap_size] : gaps)
+        std::memset(buf + gap_offset, 0, gap_size);
 
     // Write header and descriptor table.
     ColumnBinaryWire::writeFrameHeader(buf, num_rows, num_cols);
@@ -269,10 +305,10 @@ void ColumnBinaryOutputFormat::writeFrame(Columns columns, size_t row_offset, si
         ColumnBinaryWire::writeColData(actual, is_nullable, col_rows, descs[i], buf_span, col_offsets[i]);
     }
 
-    if (!use_prealloc)
-        out.write(reinterpret_cast<char *>(buf), cursor);
-    else
+    if (use_prealloc)
         out.position() += cursor;
+    else
+        writeBuiltFrame(out, buf, cursor);
 }
 
 ColumnBinaryOutputFormat::ColumnBinaryOutputFormat(WriteBuffer & out_, SharedHeader header,

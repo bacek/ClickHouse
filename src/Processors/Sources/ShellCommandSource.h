@@ -90,6 +90,10 @@ public:
         /// True when this coordinator runs an executable or executable pool UDF.
         bool is_user_defined_function = false;
 
+        /// Exchange blocks through a shared memory region instead of stdin/stdout, see
+        /// `executeOverSharedMemory`. Only for an executable pool in the `ColumnBinary` format.
+        bool shared_memory_transport = false;
+
     };
 
     explicit ShellCommandSourceCoordinator(const Configuration & configuration_);
@@ -130,6 +134,27 @@ public:
     {
         return createPipe(command, {}, {}, std::move(sample_block), std::move(context), {});
     }
+
+    /** Runs one block through a pool process over shared memory and returns the result column.
+      *
+      * Every pool process gets the region as descriptor 3: a memfd on Linux, an unlinked temporary
+      * file elsewhere. For each block:
+      * 1. ClickHouse writes the arguments as a `ColumnBinary` frame at offset 0 of the region and
+      *    sends 16 bytes on the process's stdin: the region size and the frame size, both u64
+      *    little-endian. The region only grows; the process remaps it when the size changes.
+      * 2. The process reads the frame in place and writes a one-column result frame anywhere
+      *    after it, growing the region with `ftruncate` if it needs more room. It replies with
+      *    16 bytes on stdout: the result offset and the result size, both u64 little-endian.
+      *
+      * Only these 32 bytes cross the pipes, so a block costs no copy through the kernel.
+      */
+    ColumnPtr executeOverSharedMemory(
+        const std::string & command,
+        const VectorWithMemoryTracking<std::string> & arguments,
+        const Block & arguments_block,
+        const DataTypePtr & result_type,
+        ContextPtr context,
+        const ShellCommandSourceConfiguration & source_configuration);
 
 private:
 

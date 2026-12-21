@@ -63,6 +63,7 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsBool log_queries;
+    extern const SettingsBool executable_udf_sample_process_resources;
 }
 
 namespace
@@ -265,7 +266,9 @@ public:
             /// emitted only when the child actually ran and was observed.
             ProfileEvents::increment(ProfileEvents::ExecutableUserDefinedFunctionInvocations);
 
-            std::shared_ptr<UDFProcessSubtreeSampler> sampler = std::make_shared<UDFProcessSubtreeSampler>();
+            std::shared_ptr<UDFProcessSubtreeSampler> sampler;
+            if (context->getSettingsRef()[Setting::executable_udf_sample_process_resources])
+                sampler = std::make_shared<UDFProcessSubtreeSampler>();
             shell_command_source_configuration.sampler = sampler;
 
             if (coordinator_configuration.is_executable_pool)
@@ -349,6 +352,15 @@ public:
                             udf_name);
                 }
             });
+
+            if (coordinator_configuration.shared_memory_transport)
+                return coordinator->executeOverSharedMemory(
+                    command,
+                    command_arguments_with_parameters,
+                    Block(arguments_copy),
+                    result_type,
+                    context,
+                    shell_command_source_configuration);
 
             Pipes shell_input_pipes;
             shell_input_pipes.emplace_back(std::move(shell_input_pipe));

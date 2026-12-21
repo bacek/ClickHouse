@@ -340,6 +340,8 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
         lowest_fd = std::max(lowest_fd, fd + 1);
     for (int fd : config.write_fds)
         lowest_fd = std::max(lowest_fd, fd + 1);
+    for (const auto & [child_fd, _] : config.inherited_fds)
+        lowest_fd = std::max(lowest_fd, child_fd + 1);
     if (pipe_child_failure.fds_rw[1] < lowest_fd)
     {
         int fd = fcntl(pipe_child_failure.fds_rw[1], F_DUPFD_CLOEXEC, lowest_fd);
@@ -401,6 +403,18 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
 
             if (fd != dup2(fds.fds_rw[0], fd))
                 reportChildFailure(pipe_child_failure.fds_rw[1], fd);
+        }
+
+        for (const auto & [child_fd, parent_fd] : config.inherited_fds)
+        {
+            /// `dup2` onto itself keeps close-on-exec, so clear it explicitly in that case.
+            if (child_fd == parent_fd)
+            {
+                if (-1 == fcntl(child_fd, F_SETFD, 0))
+                    reportChildFailure(pipe_child_failure.fds_rw[1], child_fd);
+            }
+            else if (child_fd != dup2(parent_fd, child_fd))
+                reportChildFailure(pipe_child_failure.fds_rw[1], child_fd);
         }
 
         // Reset the signal mask: it may be non-empty and will be inherited

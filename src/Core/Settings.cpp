@@ -12581,6 +12581,18 @@ A batch is never taken below a single row, so a row whose own serialized size is
 Set to 0 to leave the input unsplit: the whole pipeline block is passed in one call.
 )", EXPERIMENTAL, \
         {"26.9", 0.0, 0.5, "New setting controlling the fraction of a WebAssembly UDF instance's linear memory that one call's serialized input may occupy, which also enables the dynamic splitting of that input by its serialized size; `compatibility` below 26.9 sets it to 0 and restores the previous behavior, where `webassembly_udf_max_input_block_size = 0` meant one call per pipeline block."}) \
+    DECLARE(UInt64, executable_udf_max_shared_memory_bytes, 1_GiB, R"(
+Maximum size in bytes of the input one call of an executable UDF with `<transport>shared_memory</transport>` writes into the region it shares with its process. A larger block is split into several calls, each within this size. A batch is never taken below a single row, so a row whose own serialized size is past the limit is sent on its own.
+
+Must be greater than 0.
+)", EXPERIMENTAL, \
+        {"27.1", 1_GiB, 1_GiB, "New setting to bound the input of one call of an executable UDF over shared memory."}) \
+    DECLARE(Bool, executable_udf_sample_process_resources, true, R"(
+Measure the CPU time and peak memory of an executable UDF's process tree for every call, by reading `/proc`, and report them in the `ExecutableUserDefinedFunction*TimeMicroseconds` and `ExecutableUserDefinedFunctionPeakMemoryByteSeconds` profile events.
+
+The measurement reads several `/proc` files per call, which costs tens of microseconds. That adds up for a UDF called many times on small blocks, as from a spatial join. Set to 0 to skip it. Then only `ExecutableUserDefinedFunctionInvocations` is reported: the byte counts and timings of the other `ExecutableUserDefinedFunction*` events come from the same measurement.
+)", EXPERIMENTAL, \
+        {"27.1", true, true, "New setting to turn off the per-call /proc sampling of executable UDF processes."}) \
     DECLARE(UInt64, webassembly_udf_max_instances, 32, R"(
 Maximum number of WebAssembly UDF instances that can run in parallel per function.
 )", EXPERIMENTAL, \

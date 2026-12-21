@@ -64,6 +64,10 @@ public:
 
         std::vector<int> write_fds;
 
+        /// Descriptors the child inherits as `{descriptor in the child, descriptor in this process}`,
+        /// e.g. a shared memory region. This process keeps its descriptor; the caller owns it.
+        std::vector<std::pair<int, int>> inherited_fds;
+
         bool pipe_stdin_only = false;
 
         size_t pipe_capacity = 0;

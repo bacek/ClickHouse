@@ -244,6 +244,15 @@ ExternalLoader::LoadableMutablePtr ExternalUserDefinedExecutableFunctionsLoader:
         = parseExternalCommandStderrReaction(config.getString(key_in_config + ".stderr_reaction", "log_last"));
     bool check_exit_code = config.getBool(key_in_config + ".check_exit_code", true);
 
+    String transport = config.getString(key_in_config + ".transport", "pipe");
+    if (transport != "pipe" && transport != "shared_memory")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown transport '{}' of function {}, expected 'pipe' or 'shared_memory'", transport, name);
+    bool shared_memory_transport = transport == "shared_memory";
+    if (shared_memory_transport && (!is_executable_pool || format != "ColumnBinary" || send_chunk_header))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Function {}: the shared_memory transport needs type executable_pool and format ColumnBinary, without send_chunk_header",
+            name);
+
     size_t pool_size = 0;
     size_t max_command_execution_time = 0;
 
@@ -322,7 +331,8 @@ ExternalLoader::LoadableMutablePtr ExternalUserDefinedExecutableFunctionsLoader:
         .is_executable_pool = is_executable_pool,
         .send_chunk_header = send_chunk_header,
         .execute_direct = execute_direct,
-        .is_user_defined_function = true
+        .is_user_defined_function = true,
+        .shared_memory_transport = shared_memory_transport,
     };
 
     auto coordinator = std::make_shared<ShellCommandSourceCoordinator>(shell_command_coordinator_configration);
