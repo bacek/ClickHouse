@@ -1,7 +1,8 @@
 #!/usr/bin/python3
-"""A module of executable UDFs over one UInt64 column, in the ColumnBinary format: `echo` returns
-its argument and `add_one` adds one to it. Speaks ClickHouse's module protocol, see
-`ShellCommandSourceCoordinator::Configuration::module_symbols`.
+"""A module of executable UDFs over UInt64 columns, in the ColumnBinary format: `echo` returns its
+argument, `add_one` adds one to it and `add` adds its second argument to its first. Speaks ClickHouse's
+module protocol, see `ShellCommandSourceCoordinator::Configuration::module_symbols`. It runs any
+chain of these functions, except one that ends in `echo`, so that a refused chain can be tested.
 
 Usage: module_worker.py pipe|shm
 """
@@ -16,6 +17,11 @@ DESCRIPTOR_BYTES = 40
 COL_FIXED64 = 4
 COL_IS_CONST = 0x80
 SHARED_MEMORY_FD = 3
+
+CALL_KIND_MASK = 0xC0000000
+CALL_CHAIN = 0x80000000
+CALL_QUESTION = 0xC0000000
+CALL_VALUE_MASK = 0x3FFFFFFF
 
 stdin = sys.stdin.buffer
 stdout = sys.stdout.buffer
@@ -33,9 +39,11 @@ def read_exact(size, eof_ok=False):
     return data
 
 
+# name: (number of arguments, function of the argument columns)
 FUNCTIONS = {
-    "echo": lambda values: values,
-    "add_one": lambda values: [value + 1 for value in values],
+    "echo": (1, lambda values: values),
+    "add_one": (1, lambda values: [value + 1 for value in values]),
+    "add": (2, lambda values, addends: [value + addend for value, addend in zip(values, addends)]),
 }
 
 
@@ -51,29 +59,61 @@ def read_symbols():
         symbols.append(read_exact(length).decode())
     stdout.write(bytes(1 if symbol in FUNCTIONS else 0 for symbol in symbols))
     stdout.flush()
-    return [FUNCTIONS.get(symbol) for symbol in symbols]
+    return symbols
 
 
-def apply(function, frame):
-    """Runs a function on a one-column UInt64 frame and returns the one-column result frame."""
-    magic, version, _, rows, columns = struct.unpack_from("<IHHII", frame, 0)
-    column_type, null_offset, _, data_offset, _ = struct.unpack_from("<5Q", frame, HEADER_BYTES)
-    if columns != 1 or column_type & ~COL_IS_CONST != COL_FIXED64 or null_offset != 0:
-        raise ValueError(f"expected one UInt64 column, got {columns} columns of type {column_type}")
-    count = 1 if column_type & COL_IS_CONST else rows
-    values = struct.unpack_from(f"<{count}Q", frame, data_offset)
-    data = struct.pack(f"<{count}Q", *function(values))
-    header = struct.pack("<IHHII", magic, version, 0, rows, 1)
-    descriptor = struct.pack("<5Q", column_type, 0, 0, HEADER_BYTES + DESCRIPTOR_BYTES, len(data))
+def read_call(header):
+    """Returns the kind of a call and the symbol indexes it names, given its u32 header."""
+    kind = header & CALL_KIND_MASK
+    if kind == 0:
+        return 0, [header]
+    count = header & CALL_VALUE_MASK
+    return kind, list(struct.unpack(f"<{count}I", read_exact(4 * count)))
+
+
+def can_run(symbols, call):
+    names = [symbols[index] for index in call]
+    return all(name in FUNCTIONS for name in names) and names[-1] != "echo"
+
+
+def read_columns(frame):
+    _, _, _, rows, columns = struct.unpack_from("<IHHII", frame, 0)
+    result = []
+    for column in range(columns):
+        column_type, null_offset, _, data_offset, _ = struct.unpack_from("<5Q", frame, HEADER_BYTES + column * DESCRIPTOR_BYTES)
+        if column_type & ~COL_IS_CONST != COL_FIXED64 or null_offset != 0:
+            raise ValueError(f"expected UInt64 columns, got type {column_type}")
+        if column_type & COL_IS_CONST:
+            result.append(list(struct.unpack_from("<Q", frame, data_offset)) * rows)
+        else:
+            result.append(list(struct.unpack_from(f"<{rows}Q", frame, data_offset)))
+    return rows, result
+
+
+def run(symbols, call, frame):
+    """Runs a call, innermost function first, on a frame and returns the one-column result frame."""
+    rows, columns = read_columns(frame)
+    arity, function = FUNCTIONS[symbols[call[0]]]
+    values, columns = function(*columns[:arity]), columns[arity:]
+    for index in call[1:]:
+        arity, function = FUNCTIONS[symbols[index]]
+        values, columns = function(values, *columns[: arity - 1]), columns[arity - 1 :]
+    data = struct.pack(f"<{rows}Q", *values)
+    header = struct.pack("<IHHII", 0x4E494243, 1, 0, rows, 1)
+    descriptor = struct.pack("<5Q", COL_FIXED64, 0, 0, HEADER_BYTES + DESCRIPTOR_BYTES, len(data))
     return header + descriptor + data
 
 
-def serve_pipe(functions):
+def serve_pipe(symbols):
     while True:
-        index = read_exact(4, eof_ok=True)
-        if index is None:
+        prefix = read_exact(4, eof_ok=True)
+        if prefix is None:
             return
-        (symbol_index,) = struct.unpack("<I", index)
+        kind, call = read_call(struct.unpack("<I", prefix)[0])
+        if kind == CALL_QUESTION:
+            stdout.write(bytes([1 if can_run(symbols, call) else 0]))
+            stdout.flush()
+            continue
         header = read_exact(HEADER_BYTES)
         (columns,) = struct.unpack_from("<I", header, 12)
         descriptors = read_exact(columns * DESCRIPTOR_BYTES)
@@ -82,20 +122,25 @@ def serve_pipe(functions):
             _, _, _, data_offset, data_size = struct.unpack_from("<5Q", descriptors, column * DESCRIPTOR_BYTES)
             end = max(end, data_offset + data_size)
         frame = header + descriptors + read_exact(end - HEADER_BYTES - len(descriptors))
-        stdout.write(apply(functions[symbol_index], frame))
+        stdout.write(run(symbols, call, frame))
         stdout.flush()
 
 
-def serve_shared_memory(functions):
+def serve_shared_memory(symbols):
     region = None
     while True:
         request = read_exact(24, eof_ok=True)
         if request is None:
             return
-        region_size, frame_size, symbol_index = struct.unpack("<3Q", request)
+        region_size, frame_size, header = struct.unpack("<3Q", request)
+        kind, call = read_call(header)
+        if kind == CALL_QUESTION:
+            stdout.write(struct.pack("<QQ", 1 if can_run(symbols, call) else 0, 0))
+            stdout.flush()
+            continue
         if region is None or len(region) != region_size:
             region = mmap.mmap(SHARED_MEMORY_FD, region_size)
-        result = apply(functions[symbol_index], bytes(region[:frame_size]))
+        result = run(symbols, call, bytes(region[:frame_size]))
         offset = (frame_size + 63) & ~63
         if offset + len(result) > len(region):
             os.ftruncate(SHARED_MEMORY_FD, max(2 * len(region), offset + len(result)))
@@ -106,8 +151,8 @@ def serve_shared_memory(functions):
 
 
 if __name__ == "__main__":
-    functions = read_symbols()
+    symbols = read_symbols()
     if sys.argv[1] == "shm":
-        serve_shared_memory(functions)
+        serve_shared_memory(symbols)
     else:
-        serve_pipe(functions)
+        serve_pipe(symbols)

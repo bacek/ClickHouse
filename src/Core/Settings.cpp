@@ -12593,6 +12593,12 @@ Measure the CPU time and peak memory of an executable UDF's process tree for eve
 The measurement reads several `/proc` files per call, which costs tens of microseconds. That adds up for a UDF called many times on small blocks, as from a spatial join. Set to 0 to skip it. Then only `ExecutableUserDefinedFunctionInvocations` is reported: the byte counts and timings of the other `ExecutableUserDefinedFunction*` events come from the same measurement.
 )", EXPERIMENTAL, \
         {"27.1", true, true, "New setting to turn off the per-call /proc sampling of executable UDF processes."}) \
+    DECLARE(Bool, executable_udf_fuse_module_calls, true, R"(
+Run nested calls of functions of one executable UDF module, such as `f(g(x), 1)`, as one call of the module's process, when that process says it can run the chain. The inner function's result then stays inside the process instead of crossing the pipe twice.
+
+The first query with a given nesting starts one process of the module to ask it; the answer is kept until the module is reloaded.
+)", EXPERIMENTAL, \
+        {"27.1", true, true, "New setting to fuse nested calls of functions of one executable UDF module."}) \
     DECLARE(UInt64, webassembly_udf_max_instances, 32, R"(
 Maximum number of WebAssembly UDF instances that can run in parallel per function.
 )", EXPERIMENTAL, \

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <optional>
+#include <vector>
 #include <string>
 
 #include <DataTypes/IDataType.h>
@@ -38,8 +38,10 @@ struct UserDefinedExecutableFunctionConfiguration
     /// See IFunctionBase::isSpatialPredicate and IFunctionBase::getSpatialExpandArg.
     bool is_spatial_predicate = false;
     int spatial_expand_arg = -1;
-    /// Set for a function of a module: its index in the module's `ShellCommandSourceCoordinator::Configuration::module_symbols`.
-    std::optional<UInt32> module_symbol_index = {};
+    /// Set for a function of a module: what a call runs, as indexes into the module's
+    /// `ShellCommandSourceCoordinator::Configuration::module_symbols`. One index for a function of the
+    /// configuration, several for a chain of them fused into one call, innermost first.
+    std::vector<UInt32> module_call = {};
 };
 
 class UserDefinedExecutableFunction final : public IExternalLoadable
@@ -77,7 +79,7 @@ public:
         /// reusing pooled children that still run the previous version of the script.
         /// A module's pool is shared with its other functions, so it is kept: the loader
         /// replaces it when the module's configuration or executable changes.
-        if (configuration.module_symbol_index)
+        if (!configuration.module_call.empty())
             return std::make_shared<UserDefinedExecutableFunction>(configuration, coordinator, lifetime);
         return std::make_shared<UserDefinedExecutableFunction>(
             configuration,

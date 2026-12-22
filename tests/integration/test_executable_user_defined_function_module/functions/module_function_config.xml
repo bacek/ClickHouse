@@ -49,6 +49,22 @@
         <argument><type>UInt64</type><name>value</name></argument>
     </function>
     <function>
+        <name>pipe_add</name>
+        <module>worker_pipe</module>
+        <symbol>add</symbol>
+        <return_type>UInt64</return_type>
+        <argument><type>UInt64</type><name>value</name></argument>
+        <argument><type>UInt64</type><name>addend</name></argument>
+    </function>
+    <function>
+        <name>shm_add</name>
+        <module>worker_shm</module>
+        <symbol>add</symbol>
+        <return_type>UInt64</return_type>
+        <argument><type>UInt64</type><name>value</name></argument>
+        <argument><type>UInt64</type><name>addend</name></argument>
+    </function>
+    <function>
         <name>bad_with_command</name>
         <module>worker_pipe</module>
         <command>module_worker.py pipe</command>

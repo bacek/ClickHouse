@@ -270,7 +270,7 @@ public:
             if (context->getSettingsRef()[Setting::executable_udf_sample_process_resources])
                 sampler = std::make_shared<UDFProcessSubtreeSampler>();
             shell_command_source_configuration.sampler = sampler;
-            shell_command_source_configuration.module_symbol_index = configuration.module_symbol_index;
+            shell_command_source_configuration.module_call = configuration.module_call;
 
             if (coordinator_configuration.is_executable_pool)
             {
@@ -418,12 +418,25 @@ public:
         UNREACHABLE();
     }
 
+    [[nodiscard]] const ExternalUserDefinedExecutableFunctionsLoader::UserDefinedExecutableFunctionPtr & getExecutableFunction() const
+    {
+        return executable_function;
+    }
+
 private:
     ExternalUserDefinedExecutableFunctionsLoader::UserDefinedExecutableFunctionPtr executable_function;
     ContextPtr context;
     String command_with_parameters;
     VectorWithMemoryTracking<String> command_arguments_with_parameters;
 };
+
+const UserDefinedFunction * tryGetUserDefinedFunction(const FunctionBasePtr & function)
+{
+    const auto * adaptor = dynamic_cast<const FunctionToFunctionBaseAdaptor *>(function.get());
+    if (!adaptor)
+        return nullptr;
+    return dynamic_cast<const UserDefinedFunction *>(adaptor->getFunction().get());
+}
 
 }
 
@@ -505,6 +518,57 @@ VectorWithMemoryTracking<String> UserDefinedExecutableFunctionFactory::getRegist
         registered_names.emplace_back(loaded_object->getLoadableName());
 
     return registered_names;
+}
+
+
+FunctionOverloadResolverPtr UserDefinedExecutableFunctionFactory::tryFuseModuleCalls(
+    const FunctionBasePtr & inner, const FunctionBasePtr & outer, ContextPtr context)
+{
+    const auto * inner_function = tryGetUserDefinedFunction(inner);
+    const auto * outer_function = tryGetUserDefinedFunction(outer);
+    if (!inner_function || !outer_function)
+        return nullptr;
+
+    const auto & inner_executable = inner_function->getExecutableFunction();
+    const auto & outer_executable = outer_function->getExecutableFunction();
+    const auto & inner_configuration = inner_executable->getConfiguration();
+    const auto & outer_configuration = outer_executable->getConfiguration();
+
+    auto coordinator = outer_executable->getCoordinator();
+    if (inner_configuration.module_call.empty() || outer_configuration.module_call.empty()
+        || inner_executable->getCoordinator() != coordinator)
+        return nullptr;
+
+    /// Command parameters are substituted into the command line, so such a function has a process
+    /// of its own per parameter value.
+    if (!inner_configuration.parameters.empty() || !outer_configuration.parameters.empty())
+        return nullptr;
+
+    /// Unfused, the inner result would be cast to the outer function's argument type on the way.
+    if (outer_configuration.arguments.empty() || !inner_configuration.result_type->equals(*outer_configuration.arguments.front().type))
+        return nullptr;
+
+    UserDefinedExecutableFunctionConfiguration chain_configuration = outer_configuration;
+    chain_configuration.name = fmt::format("{}({})", outer_configuration.name, inner_configuration.name);
+    chain_configuration.module_call = inner_configuration.module_call;
+    chain_configuration.module_call.insert(
+        chain_configuration.module_call.end(), outer_configuration.module_call.begin(), outer_configuration.module_call.end());
+    chain_configuration.arguments = inner_configuration.arguments;
+    chain_configuration.arguments.insert(
+        chain_configuration.arguments.end(), outer_configuration.arguments.begin() + 1, outer_configuration.arguments.end());
+    /// The names only label the columns of the frame; the two functions may have used the same ones.
+    for (size_t i = 0; i < chain_configuration.arguments.size(); ++i)
+        chain_configuration.arguments[i].name = fmt::format("c{}", i + 1);
+    chain_configuration.is_deterministic = inner_configuration.is_deterministic && outer_configuration.is_deterministic;
+    chain_configuration.is_spatial_predicate = false;
+    chain_configuration.spatial_expand_arg = -1;
+
+    if (!coordinator->canRunModuleChain(chain_configuration.module_call))
+        return nullptr;
+
+    auto chain = std::make_shared<UserDefinedExecutableFunction>(chain_configuration, std::move(coordinator), outer_executable->getLifetime());
+    auto function = std::make_shared<UserDefinedFunction>(std::move(chain), std::move(context), Array{});
+    return std::make_unique<FunctionToOverloadResolverAdaptor>(std::move(function));
 }
 
 }

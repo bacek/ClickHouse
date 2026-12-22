@@ -36,6 +36,13 @@ public:
 
     static VectorWithMemoryTracking<String> getRegisteredNames(ContextPtr context);
 
+    /// Fuses `outer(inner(...), constants...)`, two functions of one module, into one function that runs
+    /// both in one call of the module's process. Either may itself be such a fusion. The result takes
+    /// the inner function's arguments followed by the outer function's other arguments, and returns the
+    /// outer function's result. Returns nullptr if the two are not functions of one module that can be
+    /// fused, or if the module's process does not run that chain.
+    static FunctionOverloadResolverPtr tryFuseModuleCalls(const FunctionBasePtr & inner, const FunctionBasePtr & outer, ContextPtr context);
+
 };
 
 }

@@ -1,7 +1,8 @@
 #pragma once
 
+#include <map>
 #include <memory>
-#include <optional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -42,8 +43,9 @@ struct ShellCommandSourceConfiguration
     /// Optional accumulator for executable_pool UDF resource accounting.
     /// Only set by the executable_pool UDF factory; other consumers leave it null.
     std::shared_ptr<UDFProcessSubtreeSampler> sampler;
-    /// For a process of a module (`Configuration::module_symbols`): the index of the symbol to run.
-    std::optional<UInt32> module_symbol_index;
+    /// For a process of a module (`Configuration::module_symbols`): the indexes of the symbols to run,
+    /// one for a single function, or a chain of several, innermost first, run as one call.
+    std::vector<UInt32> module_call = {};
 };
 
 class ShellCommandSourceCoordinator
@@ -108,8 +110,16 @@ public:
         /// bytes; all integers little-endian. It replies on stdout with one byte per symbol: 1 if it
         /// can run that symbol, 0 if not. A process that rejects a symbol is not used.
         ///
-        /// Each call then names its symbol by index: as a u32 little-endian before every frame on
-        /// stdin, or as the third u64 of a shared memory request.
+        /// Each call then starts with a u32 little-endian header: before every frame on stdin, or as
+        /// the third u64 of a shared memory request. Its top two bits say what follows:
+        /// - `00`: the other bits are the index of the one symbol to run.
+        /// - `10`: run a chain. The other bits are its length, and that many u32 symbol indexes
+        ///   follow the header (after the 24 bytes of a shared memory request), innermost first.
+        ///   The frame holds the innermost function's arguments, then the constant arguments of the
+        ///   functions around it, in order. The result is the outermost function's.
+        /// - `11`: ask whether a chain can run, with no frame. The indexes follow as for `10`.
+        ///   The process replies with one byte, 1 or 0, or over shared memory with the usual
+        ///   16-byte reply holding 1 or 0 and 0. A process that does not run chains replies 0.
         std::vector<std::string> module_symbols = {};
 
     };
@@ -159,6 +169,12 @@ public:
       */
     std::vector<UInt8> probeModuleSymbols(const std::string & command, const VectorWithMemoryTracking<std::string> & arguments);
 
+    /** Returns whether a module's process can run a chain of its symbols, innermost first, as one call.
+      * The first question about a chain borrows a pool process; the answer is kept for the module's
+      * lifetime. A failure to ask is logged and answered with false, without keeping it.
+      */
+    bool canRunModuleChain(const std::vector<UInt32> & chain);
+
     /** Runs one block through a pool process over shared memory and returns the result column.
       *
       * Every pool process gets the region as descriptor 3: a memfd on Linux, an unlinked temporary
@@ -166,12 +182,13 @@ public:
       * 1. ClickHouse writes the arguments as a `ColumnBinary` frame at offset 0 of the region and
       *    sends 16 bytes on the process's stdin: the region size and the frame size, both u64
       *    little-endian. The region only grows; the process remaps it when the size changes.
-      *    A module process gets 24 bytes: the symbol index follows, as a third u64.
+      *    A module process gets 24 bytes: the call header follows, as a third u64, and the symbol
+      *    indexes of a chain after it (see `Configuration::module_symbols`).
       * 2. The process reads the frame in place and writes a one-column result frame anywhere
       *    after it, growing the region with `ftruncate` if it needs more room. It replies with
       *    16 bytes on stdout: the result offset and the result size, both u64 little-endian.
       *
-      * Only these 32 bytes (40 for a module) cross the pipes, so a block costs no copy through the kernel.
+      * Only these few bytes cross the pipes, so a block costs no copy through the kernel.
       */
     ColumnPtr executeOverSharedMemory(
         const std::string & command,
@@ -186,6 +203,9 @@ private:
     /// Starts a pool process: with a shared memory region when the transport needs one, and after the
     /// module handshake when this is a module. Throws if the process rejects a symbol that the probe
     /// accepted, unless `accepted_symbols` is given: then it receives one flag per symbol instead.
+    /// How `probeModuleSymbols` and `canRunModuleChain` start a process of their own.
+    [[nodiscard]] ShellCommand::Config makeModuleQuestionConfig() const;
+
     std::unique_ptr<ShellCommand> startPoolProcess(
         ShellCommand::Config command_config, ShellCommandHolder & holder, std::vector<UInt8> * accepted_symbols = nullptr) const;
 
@@ -194,6 +214,13 @@ private:
     /// For a module: the answer of `probeModuleSymbols`. Functions of the symbols it rejected are
     /// not loaded, so a later process may reject them too, but no other.
     std::vector<UInt8> probed_symbols;
+
+    /// The command and arguments `probeModuleSymbols` started, for `canRunModuleChain`.
+    std::string module_command;
+    VectorWithMemoryTracking<std::string> module_arguments;
+
+    std::mutex module_chains_mutex;
+    std::map<std::vector<UInt32>, bool> module_chains;
 
     std::shared_ptr<ProcessPool> process_pool = nullptr;
 };

@@ -52,6 +52,11 @@ std::vector<UInt8> ShellCommandSourceCoordinator::probeModuleSymbols(const std::
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows (command: {})", command);
 }
 
+bool ShellCommandSourceCoordinator::canRunModuleChain(const std::vector<UInt32> &)
+{
+    return false;
+}
+
 }
 
 #else
@@ -59,6 +64,8 @@ std::vector<UInt8> ShellCommandSourceCoordinator::probeModuleSymbols(const std::
 #include <Processors/Sources/ShellCommandSource.h>
 
 #include <poll.h>
+
+#include <algorithm>
 
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
@@ -1046,10 +1053,38 @@ constexpr int SHARED_MEMORY_FD = 3;
 constexpr char MODULE_HANDSHAKE_MAGIC[8] = {'C', 'H', 'U', 'D', 'F', 'M', 'O', 'D'};
 constexpr UInt32 MODULE_PROTOCOL_VERSION = 1;
 
-void appendLittleEndian(std::string & message, UInt32 value)
+template <typename T>
+void appendLittleEndian(std::string & message, T value)
 {
     for (size_t i = 0; i < sizeof(value); ++i)
         message.push_back(static_cast<char>((value >> (8 * i)) & 0xFF));
+}
+
+/// What a module call header asks for, in its top two bits: see `Configuration::module_symbols`.
+constexpr UInt32 MODULE_CALL_CHAIN = 0x80000000;
+constexpr UInt32 MODULE_CALL_QUESTION = 0xC0000000;
+constexpr UInt32 MODULE_CALL_VALUE_MASK = 0x3FFFFFFF;
+
+/// The header of a call of a module: the index of one symbol, or `kind` and the length of a chain.
+UInt32 encodeModuleCallHeader(const std::vector<UInt32> & call, UInt32 kind)
+{
+    if (call.empty() || call.size() > MODULE_CALL_VALUE_MASK)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A call of a module names {} symbols", call.size());
+    for (UInt32 index : call)
+        if (index > MODULE_CALL_VALUE_MASK)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Module symbol index {} does not fit a call header", index);
+    if (call.size() == 1 && kind != MODULE_CALL_QUESTION)
+        return call.front();
+    return kind | static_cast<UInt32>(call.size());
+}
+
+/// The symbol indexes that follow the header of a chain; nothing for a call of one symbol.
+void appendModuleChainIndexes(std::string & message, const std::vector<UInt32> & call)
+{
+    if (call.size() < 2)
+        return;
+    for (UInt32 index : call)
+        appendLittleEndian(message, index);
 }
 
 /// Sends the symbol table to a freshly started module process and returns its answer: one flag per
@@ -1087,28 +1122,30 @@ std::string listNewlyRejectedSymbols(const std::vector<std::string> & symbols, c
     return rejected;
 }
 
-/// Writes the module symbol index before every chunk the output format writes to a pool process.
-class SendingModuleSymbolTransform final : public ISimpleTransform
+/// Writes the header of a module call (and the indexes of a chain) before every chunk the output
+/// format writes to a pool process.
+class SendingModuleCallTransform final : public ISimpleTransform
 {
 public:
-    SendingModuleSymbolTransform(SharedHeader header, WriteBuffer & buffer_, UInt32 symbol_index_)
+    SendingModuleCallTransform(SharedHeader header, WriteBuffer & buffer_, const std::vector<UInt32> & call)
         : ISimpleTransform(header, header, false)
         , buffer(buffer_)
-        , symbol_index(symbol_index_)
     {
+        appendLittleEndian(call_prefix, encodeModuleCallHeader(call, MODULE_CALL_CHAIN));
+        appendModuleChainIndexes(call_prefix, call);
     }
 
-    String getName() const override { return "SendingModuleSymbolTransform"; }
+    String getName() const override { return "SendingModuleCallTransform"; }
 
 protected:
     void transform(Chunk &) override
     {
-        writeBinaryLittleEndian(symbol_index, buffer);
+        buffer.write(call_prefix.data(), call_prefix.size());
     }
 
 private:
     WriteBuffer & buffer;
-    const UInt32 symbol_index;
+    std::string call_prefix;
 };
 
 }
@@ -1152,20 +1189,83 @@ std::vector<UInt8> ShellCommandSourceCoordinator::probeModuleSymbols(const std::
     if (configuration.module_symbols.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Probing the symbols of {}, which is not a module", command);
 
-    ShellCommand::Config command_config(command);
-    command_config.arguments = arguments;
-    command_config.pipe_capacity = configuration.command_pipe_capacity;
-    command_config.terminate_in_destructor_strategy
-        = ShellCommand::DestructorStrategy{true /*terminate_in_destructor*/, SIGTERM, configuration.command_termination_timeout_seconds};
-    command_config.register_in_udf_process_registry = configuration.is_user_defined_function;
+    module_command = command;
+    module_arguments = arguments;
 
     ShellCommandHolder holder([](ShellCommandHolder &) -> std::unique_ptr<ShellCommand> { return nullptr; });
     std::vector<UInt8> accepted;
-    auto process = startPoolProcess(command_config, holder, &accepted);
+    auto process = startPoolProcess(makeModuleQuestionConfig(), holder, &accepted);
     /// End of input tells the process to exit; the destructor terminates it if it does not.
     process->in.close();
     probed_symbols = accepted;
     return accepted;
+}
+
+ShellCommand::Config ShellCommandSourceCoordinator::makeModuleQuestionConfig() const
+{
+    ShellCommand::Config command_config(module_command);
+    command_config.arguments = module_arguments;
+    command_config.pipe_capacity = configuration.command_pipe_capacity;
+    command_config.terminate_in_destructor_strategy
+        = ShellCommand::DestructorStrategy{true /*terminate_in_destructor*/, SIGTERM, configuration.command_termination_timeout_seconds};
+    command_config.register_in_udf_process_registry = configuration.is_user_defined_function;
+    return command_config;
+}
+
+bool ShellCommandSourceCoordinator::canRunModuleChain(const std::vector<UInt32> & chain)
+{
+    if (module_command.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Asking about a chain of a module that was not probed");
+    if (chain.size() < 2)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A chain of a module needs at least two symbols, got {}", chain.size());
+
+    {
+        std::lock_guard lock(module_chains_mutex);
+        if (auto it = module_chains.find(chain); it != module_chains.end())
+            return it->second;
+    }
+
+    bool can_run = false;
+    try
+    {
+        ShellCommandHolder holder([](ShellCommandHolder &) -> std::unique_ptr<ShellCommand> { return nullptr; });
+        auto process = startPoolProcess(makeModuleQuestionConfig(), holder);
+
+        std::string question;
+        if (configuration.shared_memory_transport)
+        {
+            appendLittleEndian(question, static_cast<UInt64>(holder.shared_memory->size()));
+            appendLittleEndian(question, UInt64{0});
+            appendLittleEndian(question, UInt64{encodeModuleCallHeader(chain, MODULE_CALL_QUESTION)});
+        }
+        else
+        {
+            appendLittleEndian(question, encodeModuleCallHeader(chain, MODULE_CALL_QUESTION));
+        }
+        appendModuleChainIndexes(question, chain);
+        exchangeControlMessage(
+            process->in.getFD(), reinterpret_cast<uint8_t *>(question.data()), question.size(), configuration.command_write_timeout_milliseconds, true);
+
+        /// One byte over the pipe; over shared memory the usual reply, whose first u64 is the answer.
+        UInt8 reply[2 * sizeof(UInt64)] = {};
+        const size_t reply_size = configuration.shared_memory_transport ? sizeof(reply) : 1;
+        exchangeControlMessage(
+            process->out.getFD(), reinterpret_cast<uint8_t *>(reply), reply_size, configuration.command_read_timeout_milliseconds, false);
+        const size_t answer_size = std::min(reply_size, sizeof(UInt64));
+        can_run = reply[0] == 1 && std::all_of(reply + 1, reply + answer_size, [](UInt8 byte) { return byte == 0; });
+        process->in.close();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(
+            getLogger("ShellCommandSourceCoordinator"),
+            fmt::format("Cannot ask {} whether it runs a chain of {} symbols, so the functions are not fused", module_command, chain.size()));
+        return false;
+    }
+
+    std::lock_guard lock(module_chains_mutex);
+    module_chains.emplace(chain, can_run);
+    return can_run;
 }
 
 Pipe ShellCommandSourceCoordinator::createPipe(
@@ -1311,10 +1411,10 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 
         if (!configuration.module_symbols.empty())
         {
-            if (!source_configuration.module_symbol_index)
+            if (source_configuration.module_call.empty())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "A call of module {} names no symbol", command);
-            auto transform = std::make_shared<SendingModuleSymbolTransform>(
-                input_pipes[i].getSharedHeader(), *out->getWriteBufferPtr(), *source_configuration.module_symbol_index);
+            auto transform = std::make_shared<SendingModuleCallTransform>(
+                input_pipes[i].getSharedHeader(), *out->getWriteBufferPtr(), source_configuration.module_call);
             input_pipes[i].addTransform(std::move(transform));
         }
 
@@ -1373,7 +1473,7 @@ ColumnPtr ShellCommandSourceCoordinator::executeOverSharedMemory(
         = ShellCommand::DestructorStrategy{true /*terminate_in_destructor*/, SIGTERM, configuration.command_termination_timeout_seconds};
     command_config.register_in_udf_process_registry = configuration.is_user_defined_function;
 
-    if (!configuration.module_symbols.empty() && !source_configuration.module_symbol_index)
+    if (!configuration.module_symbols.empty() && source_configuration.module_call.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A call of module {} names no symbol", command);
 
     /// The builder runs only inside this coordinator's methods, which outlive it.
@@ -1457,9 +1557,16 @@ ColumnPtr ShellCommandSourceCoordinator::executeOverSharedMemory(
             frame_buffer.cancel();
         }
 
-        uint64_t request[3] = {region.size(), frame_size, source_configuration.module_symbol_index.value_or(0)};
-        const size_t request_size = configuration.module_symbols.empty() ? 2 * sizeof(uint64_t) : sizeof(request);
-        exchangeControlMessage(spawned->in.getFD(), reinterpret_cast<uint8_t *>(request), request_size, configuration.command_write_timeout_milliseconds, true);
+        std::string request;
+        appendLittleEndian(request, static_cast<UInt64>(region.size()));
+        appendLittleEndian(request, static_cast<UInt64>(frame_size));
+        if (!configuration.module_symbols.empty())
+        {
+            appendLittleEndian(request, UInt64{encodeModuleCallHeader(source_configuration.module_call, MODULE_CALL_CHAIN)});
+            appendModuleChainIndexes(request, source_configuration.module_call);
+        }
+        exchangeControlMessage(
+            spawned->in.getFD(), reinterpret_cast<uint8_t *>(request.data()), request.size(), configuration.command_write_timeout_milliseconds, true);
         if (source_configuration.sampler)
             source_configuration.sampler->recordInputBytes(frame_size);
 

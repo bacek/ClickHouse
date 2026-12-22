@@ -487,7 +487,8 @@ ExternalLoader::LoadableMutablePtr ExternalUserDefinedExecutableFunctionsLoader:
     Strings symbols = collectModuleSymbols(config, module_name);
     auto symbol_it = std::ranges::find(symbols, symbol);
     chassert(symbol_it != symbols.end());
-    function_configuration.module_symbol_index = static_cast<UInt32>(symbol_it - symbols.begin());
+    const auto symbol_index = static_cast<UInt32>(symbol_it - symbols.begin());
+    function_configuration.module_call = {symbol_index};
     shell_command_coordinator_configration.module_symbols.assign(symbols.begin(), symbols.end());
 
     /// The probe runs the command at load time, so it is held to the same rule as a call: an executable
@@ -506,7 +507,7 @@ ExternalLoader::LoadableMutablePtr ExternalUserDefinedExecutableFunctionsLoader:
         config_file_path, module_name, describeModule(config, process_key, symbols), resolved_command,
         function_configuration.command_arguments, shell_command_coordinator_configration);
 
-    if (coordinator.accepted_symbols.at(*function_configuration.module_symbol_index) != 1)
+    if (coordinator.accepted_symbols.at(symbol_index) != 1)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Function {}: the executable {} of module {} cannot run the symbol '{}'", name, resolved_command, module_name, symbol);
 

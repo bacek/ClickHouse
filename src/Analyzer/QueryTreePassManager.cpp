@@ -32,6 +32,7 @@
 #include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
 #include <Analyzer/Passes/FuseFunctionsPass.h>
 #include <Analyzer/Passes/WasmChainFusionPass.h>
+#include <Analyzer/Passes/FuseExecutableUserDefinedFunctionsPass.h>
 #include <Analyzer/Passes/GroupingFunctionsResolvePass.h>
 #include <Analyzer/Passes/IfChainToMultiIfPass.h>
 #include <Analyzer/Passes/IfConstantConditionPass.h>
@@ -374,6 +375,7 @@ void addQueryTreePasses(
 
     manager.addPass(std::make_unique<FuseFunctionsPass>());
     manager.addPass(std::make_unique<WasmChainFusionPass>());
+    manager.addPass(std::make_unique<FuseExecutableUserDefinedFunctionsPass>());
 
     manager.addPass(std::make_unique<ConvertOrLikeChainPass>());
 

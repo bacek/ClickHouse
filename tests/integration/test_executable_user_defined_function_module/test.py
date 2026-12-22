@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import time
 
@@ -81,6 +82,64 @@ def test_system_table_shows_the_module_process(started_cluster):
     assert node.query(
         "SELECT command, format, pool_size FROM system.user_defined_functions WHERE name = 'add_one' FORMAT TSV"
     ) == "module_worker.py shm\tColumnBinary\t1\n"
+
+
+FUNCTIONS = {
+    "pipe": {"echo": "pipe_echo", "add_one": "pipe_add_one", "add": "pipe_add"},
+    "shm": {"echo": "shm_echo", "add_one": "add_one", "add": "shm_add"},
+}
+
+
+def fused_functions(query):
+    """The fused calls in the query's tree: they are named after their chain, as outer(inner)."""
+    return re.findall(r"function_name: ([^,\s]+\([^,]*\)),", node.query(f"EXPLAIN QUERY TREE {query}"))
+
+
+def udf_invocations(query, query_id, settings=""):
+    result = node.query(f"{query} SETTINGS max_threads = 1 {settings}", query_id=query_id)
+    node.query("SYSTEM FLUSH LOGS query_log")
+    invocations = node.query(
+        f"SELECT ProfileEvents['ExecutableUserDefinedFunctionInvocations'] FROM system.query_log "
+        f"WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+    )
+    return result, int(invocations)
+
+
+@pytest.mark.parametrize("transport", ["pipe", "shm"])
+def test_nested_calls_run_as_one_call(started_cluster, transport):
+    f = FUNCTIONS[transport]
+    query = f"SELECT sum({f['add']}({f['add_one']}({f['echo']}(number)), 10)) FROM numbers(100000)"
+
+    assert fused_functions(query) == [f"{f['add']}({f['add_one']}({f['echo']}))"]
+
+    fused, fused_calls = udf_invocations(query, f"fused_{transport}_{time.time_ns()}")
+    unfused, unfused_calls = udf_invocations(
+        query, f"unfused_{transport}_{time.time_ns()}", ", executable_udf_fuse_module_calls = 0"
+    )
+    assert fused == unfused == "5001050000\n"
+    assert fused_calls > 0 and unfused_calls == 3 * fused_calls
+
+
+@pytest.mark.parametrize("transport", ["pipe", "shm"])
+def test_chain_the_process_refuses_is_not_fused(started_cluster, transport):
+    f = FUNCTIONS[transport]
+    # The worker refuses chains that end in echo.
+    query = f"SELECT sum({f['echo']}({f['add_one']}(number))) FROM numbers(1000)"
+    assert fused_functions(query) == []
+    assert node.query(query) == "500500\n"
+
+
+def test_nestings_that_cannot_be_fused(started_cluster):
+    for query in [
+        # A second argument that is not a constant.
+        "SELECT pipe_add(pipe_echo(number), number) FROM numbers(3)",
+        # Functions of two modules.
+        "SELECT pipe_add_one(shm_echo(number)) FROM numbers(3)",
+        # Fusion turned off.
+        "SELECT pipe_add_one(pipe_echo(number)) FROM numbers(3) SETTINGS executable_udf_fuse_module_calls = 0",
+    ]:
+        assert fused_functions(query) == [], query
+    assert node.query("SELECT pipe_add(pipe_echo(number), number), pipe_add_one(shm_echo(number)) FROM numbers(3) FORMAT TSV") == "0\t1\n2\t2\n4\t3\n"
 
 
 def reload_functions():
