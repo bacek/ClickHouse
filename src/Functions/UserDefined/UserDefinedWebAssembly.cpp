@@ -1158,7 +1158,8 @@ public:
         auto idx = val.safeGet<Int64>();
         return idx < 0 ? -1 : static_cast<int>(idx);
     }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /* arguments */) const override { return false; }
+    /// A call into the module is expensive, so it is worth skipping the rows that a condition before it has rejected.
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /* arguments */) const override { return true; }
     size_t getNumberOfArguments() const override { return user_defined_function->getArguments().size(); }
 
     /// A COLUMNAR_V1 function that declares a Nullable(T) parameter wants to see the NULLs
@@ -1988,6 +1989,9 @@ private:
             String column_name = declared_idx < argument_names.size() && !argument_names[declared_idx].empty()
                 ? argument_names[declared_idx]
                 : arguments[i].name;
+            /// The arguments of a lazily executed function have no names.
+            if (column_name.empty())
+                column_name = "arg" + std::to_string(declared_idx);
             /// Cast to the declared type so serialization uses the correct width.
             /// Without this, e.g. Int8 passed to an Int32 parameter would be serialized
             /// as 1 byte by RowBinary instead of 4, causing the WASM module to read garbage.
@@ -3076,7 +3080,7 @@ public:
     String getName() const override { return name; }
     bool isVariadic() const override { return false; }
     bool isDeterministic() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
     size_t getNumberOfArguments() const override { return source_arg_types.size(); }
 
     DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return result_type; }
