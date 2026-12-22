@@ -1,5 +1,8 @@
 -- Which shapes of the arguments of a spatial predicate can use the spatial index of a join, and the results for each.
 
+-- The plan shows the names of the subcolumns.
+SET optimize_functions_to_subcolumns = 1;
+
 DROP TABLE IF EXISTS rtree_join_pts;
 DROP TABLE IF EXISTS rtree_join_polys;
 
