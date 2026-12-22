@@ -77,6 +77,7 @@ void registerJoinStep(QueryPlanStepRegistry & registry);
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/Transforms/JoiningTransform.h>
+#include <Processors/Transforms/SpatialJoinIndex.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -2026,6 +2027,66 @@ static void constructInequalityJoinStep(
         nodes, makeDescription("Post Join Actions"));
 }
 
+/// The arguments of a spatial predicate, one from each side of the join.
+struct SpatialJoinKeys
+{
+    JoinActionRef left;
+    JoinActionRef right;
+    bool can_match_without_box;
+};
+
+/// Finds a conjunct of the ON condition that a spatial index over the right side can answer.
+static std::optional<SpatialJoinKeys> tryExtractSpatialJoinKeys(
+    const VectorWithMemoryTracking<JoinActionRef> & join_expression, const JoinExpressionActions & expression_actions)
+{
+    /// The operator evaluates the condition on a batch of pairs, and `arrayJoin` would change their number.
+    if (std::ranges::any_of(join_expression, [](const auto & condition) { return JoinExpressionActions::getSubDAG(condition).hasArrayJoin(); }))
+        return {};
+
+    /// An argument that is not a column is computed on every row of its side before the join. That is allowed only if
+    /// the condition has nothing else in it, which could guard the computation from the rows it throws on.
+    auto can_be_key = [&](const JoinActionRef & argument)
+    {
+        const auto * node = argument.getNode();
+        while (node->type == ActionsDAG::ActionType::ALIAS)
+            node = node->children.front();
+        if (node->type == ActionsDAG::ActionType::INPUT)
+            return true;
+        if (join_expression.size() != 1)
+            return false;
+        return !JoinExpressionActions::getSubDAG(argument).hasNonDeterministicOrStatefulFunctions();
+    };
+
+    for (const auto & condition : join_expression)
+    {
+        if (!isIndexableSpatialPredicate(*condition.getNode()))
+            continue;
+
+        auto arguments = condition.getArguments();
+        if (arguments[0].fromRight())
+            std::swap(arguments[0], arguments[1]);
+        if (!arguments[0].fromLeft() || !arguments[1].fromRight() || !can_be_key(arguments[0]) || !can_be_key(arguments[1]))
+            continue;
+
+        /// The operator finds the inputs of the condition by name.
+        NameSet left_names;
+        NameSet right_names;
+        for (const auto * input : expression_actions.getActionsDAG()->getInputs())
+        {
+            const JoinActionRef input_ref(input, expression_actions);
+            if (input_ref.fromLeft())
+                left_names.insert(input->result_name);
+            else if (input_ref.fromRight())
+                right_names.insert(input->result_name);
+        }
+        if (std::ranges::any_of(left_names, [&](const auto & name) { return right_names.contains(name); }))
+            return {};
+
+        return SpatialJoinKeys{arguments[0], arguments[1], canMatchGeometryWithoutBox(*condition.getNode())};
+    }
+    return {};
+}
+
 static void constructBlockNestedLoopJoinStep(
     QueryPlanNode & node,
     ActionsDAG left_pre_join_actions,
@@ -2033,6 +2094,8 @@ static void constructBlockNestedLoopJoinStep(
     ActionsDAG post_join_actions,
     std::pair<String, bool> residual_filter_condition,
     ExpressionActionsPtr predicate,
+    std::optional<BlockNestedLoopSpatialKeys> spatial_keys,
+    const SizeLimits & size_limits,
     JoinKind kind,
     JoinStrictness strictness,
     const JoinSettings & join_settings,
@@ -2067,10 +2130,10 @@ static void constructBlockNestedLoopJoinStep(
         .temporary_files_buffer_size = join_settings.temporary_files_buffer_size,
     };
 
-    SizeLimits size_limits(join_settings.max_rows_in_join, join_settings.max_bytes_in_join, join_settings.join_overflow_mode);
+    const Names required_columns = post_join_actions.getRequiredColumnsNames();
     node.step = std::make_unique<BlockNestedLoopJoinStep>(
         join_left_node->step->getOutputHeader(), join_right_node->step->getOutputHeader(),
-        std::move(predicate), kind, strictness,
+        std::move(predicate), std::move(spatial_keys), NameSet(required_columns.begin(), required_columns.end()), kind, strictness,
         size_limits, std::move(store_settings), max_block_size, join_settings.max_joined_block_size_bytes,
         join_settings.min_joined_block_size_rows, join_settings.min_joined_block_size_bytes,
         join_settings.join_analyze_mode);
@@ -2237,6 +2300,9 @@ static QueryPlanNode buildPhysicalJoinImpl(
 
     bool is_disjunctive_condition = false;
     bool use_block_nested_loop = false;
+    std::optional<SpatialJoinKeys> spatial_join_keys;
+    /// The limits on the size of the right side do not apply to a cross join, so they do not apply to its replacement.
+    bool replaces_cross_join = false;
     std::optional<InequalityJoinPlanDescription> inequality_join_description;
     auto & table_join_clauses = table_join->getClauses();
     if (!is_join_without_expression && !table_join->isJoinWithConstant())
@@ -2271,10 +2337,30 @@ static QueryPlanNode buildPhysicalJoinImpl(
                     && TableJoin::isEnabledAlgorithm(join_settings.join_algorithms, JoinAlgorithm::HASH)
                     && join_operator.strictness == JoinStrictness::All;
 
+                /// The last resort, which needs nothing to be determined about the keys: the whole
+                /// condition is evaluated on candidate pairs inside the nested loop operator.
+                /// TODO: the operator could also take over the two paths below - the cartesian
+                /// product with a filter on top, and the disjunction of equi-clauses - both of which
+                /// it subsumes. Both work today, so taking them over needs perf validation first.
+                /// TODO: build the smaller side rather than always the right one, which means
+                /// swapping the inputs here as `InequalityJoinStep::swap_inputs` does.
+                const bool is_supported_by_block_nested_loop = BlockNestedLoopJoinStep::isSupportedJoinType(
+                    join_operator.kind, join_operator.strictness);
+                bool can_use_block_nested_loop = is_supported_by_block_nested_loop && join_settings.allow_block_nested_loop_join;
+
+                /// Point at the setting only when it is what stands in the way, and not when the
+                /// join type is one the operator cannot express anyway.
+                const std::string_view error_hint = is_supported_by_block_nested_loop
+                    ? ", set allow_block_nested_loop_join = 1 to execute it as a block nested loop join"
+                    : "";
+
+                const bool can_use_spatial_index = can_use_block_nested_loop && join_settings.use_spatial_index_in_join;
+
                 /// Check if this is a spatial predicate join (SpatialRTreeJoin handles INNER, LEFT, and RIGHT).
                 /// RIGHT arises when the generic join optimizer flips a LEFT JOIN to put the smaller side on the build (right) side.
                 bool is_spatial_predicate_join = false;
-                if ((isInner(join_operator.kind) || isLeft(join_operator.kind) || isRight(join_operator.kind)) && join_expression.size() == 1)
+                if ((isInner(join_operator.kind) || isLeft(join_operator.kind) || isRight(join_operator.kind)) && join_expression.size() == 1
+                    && !(can_use_spatial_index && tryExtractSpatialJoinKeys(join_expression, expression_actions)))
                 {
                     const auto * node = join_expression[0].getNode();
                     /// Spatial predicates (st_within, st_contains, st_intersects, ...) route to SpatialRTreeJoin.
@@ -2300,23 +2386,6 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 }
                 else
                 {
-                    /// The last resort, which needs nothing to be determined about the keys: the whole
-                    /// condition is evaluated on candidate pairs inside the nested loop operator.
-                    /// TODO: the operator could also take over the two paths below - the cartesian
-                    /// product with a filter on top, and the disjunction of equi-clauses - both of which
-                    /// it subsumes. Both work today, so taking them over needs perf validation first.
-                    /// TODO: build the smaller side rather than always the right one, which means
-                    /// swapping the inputs here as `InequalityJoinStep::swap_inputs` does.
-                    const bool is_supported_by_block_nested_loop = BlockNestedLoopJoinStep::isSupportedJoinType(
-                        join_operator.kind, join_operator.strictness);
-                    bool can_use_block_nested_loop = is_supported_by_block_nested_loop && join_settings.allow_block_nested_loop_join;
-
-                    /// Point at the setting only when it is what stands in the way, and not when the
-                    /// join type is one the operator cannot express anyway.
-                    const std::string_view error_hint = is_supported_by_block_nested_loop
-                        ? ", set allow_block_nested_loop_join = 1 to execute it as a block nested loop join"
-                        : "";
-
                     is_disjunctive_condition = tryAddDisjunctiveConditions(
                         join_expression, table_join_clauses, used_expressions, join_settings, planning_context,
                         join_operator.shared_runtime_filter_descriptors, !can_convert_to_cross && !can_use_block_nested_loop,
@@ -2324,14 +2393,20 @@ static QueryPlanNode buildPhysicalJoinImpl(
 
                     if (!is_disjunctive_condition)
                     {
-                        if (can_convert_to_cross)
+                        if (can_use_spatial_index)
+                            spatial_join_keys = tryExtractSpatialJoinKeys(join_expression, expression_actions);
+
+                        if (can_convert_to_cross && !spatial_join_keys)
                         {
                             join_operator.kind = JoinKind::Cross;
                             join_operator.residual_filter.append_range(join_expression);
                             join_expression.clear();
                         }
                         else if (can_use_block_nested_loop)
+                        {
                             use_block_nested_loop = true;
+                            replaces_cross_join = can_convert_to_cross;
+                        }
                         else
                             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION, "Cannot determine join keys in JOIN ON expression {}{}",
                                 formatJoinCondition(join_expression), error_hint);
@@ -2599,14 +2674,39 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 stack.push(child);
         }
     };
-    collect_required_input_nodes(on_clause_condition);
     collect_required_input_nodes(residual_filter_condition);
+    if (spatial_join_keys)
+    {
+        /// The keys are computed before the join, so the condition does not need the columns they are computed from.
+        for (const auto & key : {spatial_join_keys->left, spatial_join_keys->right})
+        {
+            if (key.getNode()->type != ActionsDAG::ActionType::INPUT)
+            {
+                used_expressions.push_back(key);
+                visited_condition_nodes.insert(key.getNode());
+            }
+        }
+    }
+    collect_required_input_nodes(on_clause_condition);
 
     ExpressionActionsPtr inequality_join_residual_condition;
     ExpressionActionsPtr block_nested_loop_condition;
     if (build_mixed_join_expression)
     {
-        auto on_clause_dag = JoinExpressionActions::getSubDAG(std::views::single(on_clause_condition));
+        ActionsDAG on_clause_dag;
+        if (spatial_join_keys)
+        {
+            UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> condition_inputs;
+            for (const auto * input : expression_actions.getActionsDAG()->getInputs())
+                condition_inputs[input] = input;
+            for (const auto & key : {spatial_join_keys->left, spatial_join_keys->right})
+                condition_inputs[key.getNode()] = key.getNode();
+            on_clause_dag = ActionsDAG::foldActionsByProjection(condition_inputs, {on_clause_condition.getNode()});
+        }
+        else
+        {
+            on_clause_dag = JoinExpressionActions::getSubDAG(std::views::single(on_clause_condition));
+        }
         auto on_clause_expression = std::make_shared<ExpressionActions>(std::move(on_clause_dag), optimization_settings.actions_settings);
         /// For InequalityJoin the condition gates candidate pairs inside the operator; TableJoin's
         /// mixed join expression is consumed only by the hash-family algorithms.
@@ -2778,11 +2878,21 @@ static QueryPlanNode buildPhysicalJoinImpl(
     {
         QueryPlanNode node;
         node.children = std::move(children);
+        std::optional<BlockNestedLoopSpatialKeys> spatial_key_names;
+        if (spatial_join_keys)
+            spatial_key_names.emplace(
+                spatial_join_keys->left.getColumnName(),
+                spatial_join_keys->right.getColumnName(),
+                spatial_join_keys->can_match_without_box);
         String bnl_residual_filter_condition_name = residual_filter_condition ? residual_filter_condition.getColumnName() : "";
         constructBlockNestedLoopJoinStep(
             node, std::move(left_dag), std::move(right_dag), std::move(residual_dag),
             std::make_pair(bnl_residual_filter_condition_name, can_remove_residual_filter),
             std::move(block_nested_loop_condition),
+            std::move(spatial_key_names),
+            replaces_cross_join
+                ? SizeLimits{}
+                : SizeLimits(join_settings.max_rows_in_join, join_settings.max_bytes_in_join, join_settings.join_overflow_mode),
             join_operator.kind, join_operator.strictness,
             join_settings, table_join->getTempDataOnDisk(), nodes);
         return node;
@@ -3389,7 +3499,7 @@ VectorWithMemoryTracking<JoinActionRef> JoinStepLogical::getOutputActions() cons
 
 void JoinStepLogical::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
-    join_settings.updatePlanSettings(settings, version, join_operator);
+    join_settings.updatePlanSettings(settings, version);
     sorting_settings.updatePlanSettings(settings, version);
 }
 
@@ -3426,7 +3536,7 @@ void JoinStepLogical::serialize(Serialization & ctx) const
 
     writeVarUInt(1, ctx.out);
     auto actions_dag = expression_actions.getActionsDAG();
-    actions_dag->serialize(ctx.out, ctx.registry);
+    actions_dag->serialize(ctx.out, ctx.actions_dag_version, ctx.registry);
 
     /// Inputs of both sides can share a name (`__join_result_dummy`), so the side cannot be inferred from it.
     if (ctx.step_version >= 2)
@@ -3459,7 +3569,7 @@ void JoinStepLogical::serialize(Serialization & ctx) const
     /// optimizer or from its read of the right side, decides from it and ignores the bit. The byte
     /// is left out of a plan cache key because it differs between the single-node and the
     /// parallel-replicas plan build, and those two builds have to hash alike.
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_DECISIONS && !ctx.for_cache_key)
+    if (!ctx.for_cache_key)
     {
         UInt8 optimizer_flags = 0;
         if (optimized)
@@ -3520,7 +3630,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
         if (num_dags != 1)
             throw Exception(ErrorCodes::INCORRECT_DATA, "JoinStepLogical deserialization expect 3 DAGs, got {}", num_dags);
 
-        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
+        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
     }
     auto id_to_node = actions_dag.getIdToNode();
 
@@ -3573,19 +3683,16 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     /// the disjunction push-down runs a second time there and duplicates a predicate the read already
     /// applies through PREWHERE.
     step->setDisjunctionsOptimizationApplied(flags & JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED);
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_DECISIONS)
-    {
-        UInt8 optimizer_flags = 0;
-        readIntBinary(optimizer_flags, ctx.in);
+    UInt8 optimizer_flags = 0;
+    readIntBinary(optimizer_flags, ctx.in);
 
-        step->optimized = bool(optimizer_flags & 1);
-        step->runtime_filter_declined_small_probe = bool(optimizer_flags & 2);
-        if (optimizer_flags & 4)
-            step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;
-        step->sender_estimated_small_right_side = bool(optimizer_flags & 8);
-        step->has_runtime_filters = bool(optimizer_flags & 16);
-        step->inputs_sorted_by_key = bool(optimizer_flags & 32);
-    }
+    step->optimized = bool(optimizer_flags & 1);
+    step->runtime_filter_declined_small_probe = bool(optimizer_flags & 2);
+    if (optimizer_flags & 4)
+        step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;
+    step->sender_estimated_small_right_side = bool(optimizer_flags & 8);
+    step->has_runtime_filters = bool(optimizer_flags & 16);
+    step->inputs_sorted_by_key = bool(optimizer_flags & 32);
     return step;
 }
 
@@ -3637,6 +3744,7 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     result_step->estimated_selectivity = estimated_selectivity;
     result_step->cluster_id = cluster_id;
     result_step->imprecise_estimate = imprecise_estimate;
+    result_step->estimate_assumes_unique_key = estimate_assumes_unique_key;
     result_step->result_column_stats = result_column_stats;
     result_step->right_hash_table_cache_key = right_hash_table_cache_key;
     result_step->join_output_cache_key = join_output_cache_key;

@@ -3,6 +3,7 @@
 
 #include <Functions/UserDefined/UserDefinedSQLObjectType.h>
 #include <Functions/UserDefined/UserDefinedSQLObjectsStorageBase.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 
 #include <Common/StringUtils.h>
 #include <Common/atomicRename.h>
@@ -115,8 +116,7 @@ static Strings extractArgumentTypeNames(const ASTPtr & ast)
     Strings types;
     if (auto * wasm_query = ast->as<ASTCreateWasmFunctionQuery>())
     {
-        const auto & def = wasm_query->validateAndGetDefinition();
-        for (const auto & arg_type : def.argument_types)
+        for (const auto & arg_type : getArgumentTypes(*wasm_query))
             types.push_back(arg_type->getName());
     }
     /// SQL UDF parameters are untyped lambda arguments, so such a function has no argument

@@ -154,6 +154,11 @@ FunctionOverloadResolverPtr createWasmChainResolver(
     ContextPtr context,
     WebAssembly::FuelMode fuel_mode);
 
+class ASTCreateWasmFunctionQuery;
+
+/// The declared argument types, which identify an overload.
+DataTypes getArgumentTypes(const ASTCreateWasmFunctionQuery & query);
+
 class UserDefinedWebAssemblyFunctionFactory
 {
 public:

@@ -217,7 +217,7 @@ MergeTreeIndexConditionSpatialBbox::extractQueryBbox(
 }
 
 bool MergeTreeIndexConditionSpatialBbox::mayBeTrueOnGranule(
-    MergeTreeIndexGranulePtr idx_granule,
+    const MergeTreeIndexGranulePtr & idx_granule,
     const UpdatePartialDisjunctionResultFn & /*update_partial_disjunction_result_fn*/) const
 {
     if (!query_bbox)

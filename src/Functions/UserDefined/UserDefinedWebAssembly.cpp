@@ -24,6 +24,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
 
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeString.h>
@@ -50,6 +51,9 @@
 #include <Interpreters/WebAssembly/WasmMemory.h>
 
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTNameTypePair.h>
 
 #include <Interpreters/castColumn.h>
 #include <IO/NullWriteBuffer.h>
@@ -2562,6 +2566,81 @@ private:
     ContextPtr context;
 };
 
+DataTypes getArgumentTypes(const ASTCreateWasmFunctionQuery & query)
+{
+    DataTypes types;
+    for (const auto & argument : query.getArguments()->children)
+    {
+        const auto * name_type_pair = argument->as<ASTNameTypePair>();
+        types.push_back(DataTypeFactory::instance().get(name_type_pair ? name_type_pair->type : argument));
+    }
+    return types;
+}
+
+namespace
+{
+
+/// What a `CREATE FUNCTION ... LANGUAGE WASM` query defines, with its data types resolved.
+struct WasmFunctionDefinition
+{
+    String function_name;
+    Strings argument_names;
+    DataTypes argument_types;
+    DataTypePtr result_type;
+    String module_name;
+    String module_hash;
+    String source_function_name;
+    WasmAbiVersion abi_version = WasmAbiVersion::RowDirect;
+    bool is_deterministic = false;
+
+    WebAssemblyFunctionSettings settings;
+};
+
+String getAstAsStringLiteral(const ASTPtr & ast)
+{
+    if (const auto * literal = typeid_cast<const ASTLiteral *>(ast.get()))
+        return literal->value.safeGet<String>();
+    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected ASTLiteral, got '{}'", ast->formatForErrorMessage());
+}
+
+WasmFunctionDefinition validateAndGetDefinition(const ASTCreateWasmFunctionQuery & query)
+{
+    WasmFunctionDefinition info;
+
+    info.function_name = query.getFunctionName();
+
+    info.argument_types = getArgumentTypes(query);
+    for (const auto & argument : query.getArguments()->children)
+    {
+        const auto * name_type_pair = argument->as<ASTNameTypePair>();
+        info.argument_names.push_back(name_type_pair ? name_type_pair->name : "");
+    }
+
+    info.result_type = DataTypeFactory::instance().get(query.getReturnType());
+
+    info.module_name = getAstAsStringLiteral(query.getModuleName());
+    if (query.getModuleHash())
+        info.module_hash = getAstAsStringLiteral(query.getModuleHash());
+
+    if (query.getSourceFunctionName())
+        info.source_function_name = getAstAsStringLiteral(query.getSourceFunctionName());
+
+    if (query.getAbi())
+    {
+        String abi_name = getIdentifierName(query.getAbi());
+        info.abi_version = getWasmAbiFromString(abi_name);
+    }
+
+    info.is_deterministic = query.is_deterministic;
+
+    for (const auto & setting : query.getSettings())
+        info.settings.trySet(setting.name, setting.value);
+
+    return info;
+}
+
+}
+
 UserDefinedWebAssemblyFunctionFactory::RegisteredFunction
 UserDefinedWebAssemblyFunctionFactory::prepareFunction(ASTPtr create_function_query, WasmModuleManager & module_manager) const
 {
@@ -2572,7 +2651,7 @@ UserDefinedWebAssemblyFunctionFactory::prepareFunction(ASTPtr create_function_qu
             "Expected definition of WebAssembly function, got {}",
             create_function_query ? create_function_query->formatForErrorMessage() : "nullptr");
 
-    auto function_def = create_query->validateAndGetDefinition();
+    auto function_def = validateAndGetDefinition(*create_query);
     auto fuel_mode = function_def.settings.getFuelMode();
     auto [wasm_module, module_hash] = module_manager.getModule(function_def.module_name, fuel_mode);
     transformEndianness<std::endian::big>(module_hash);

@@ -68,8 +68,7 @@ Strings UserDefinedSQLObjectsStorageBase::extractSignatureFromAST(const IAST & a
     Strings sig;
     if (const auto * wasm_query = ast.as<ASTCreateWasmFunctionQuery>())
     {
-        const auto & def = wasm_query->validateAndGetDefinition();
-        for (const auto & arg_type : def.argument_types)
+        for (const auto & arg_type : getArgumentTypes(*wasm_query))
             sig.push_back(arg_type->getName());
     }
     return sig;

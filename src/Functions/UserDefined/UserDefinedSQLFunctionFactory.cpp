@@ -5,6 +5,7 @@
 #include <Common/ThreadStatus.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
 #include <Backups/RestorerFromBackup.h>
 #include <Core/Settings.h>
@@ -92,8 +93,15 @@ namespace
     {
         for (const auto & child : node.children)
         {
+            if (const auto * function = child->as<ASTFunction>(); function && !canBeUserDefinedSQLFunctionCall(*function))
+            {
+                validateSQLFunctionRecursiveness(*child, function_to_create);
+                continue;
+            }
+
             auto function_name_opt = tryGetFunctionName(child);
-            if (function_name_opt && function_name_opt.value() == function_to_create)
+            if (function_name_opt && function_name_opt.value() == function_to_create
+                && !isFunctionComposition(child->as<ASTFunction &>()))
                 throw Exception(ErrorCodes::CANNOT_CREATE_RECURSIVE_FUNCTION, "You cannot create recursive function");
 
             validateSQLFunctionRecursiveness(*child, function_to_create);
@@ -168,6 +176,11 @@ ASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const Co
     return ptr;
 }
 
+bool canBeUserDefinedSQLFunctionCall(const ASTFunction & function)
+{
+    return !function.isOperator();
+}
+
 UserDefinedSQLFunctionFactory & UserDefinedSQLFunctionFactory::instance()
 {
     static UserDefinedSQLFunctionFactory result;
@@ -209,8 +222,7 @@ static bool isBuiltInName(const Factory & factory, const String & function_name,
     return is_wasm ? factory.hasExactNameOrAlias(function_name) : factory.hasNameOrAlias(function_name);
 }
 
-/// Checks that a specified function can be registered, throws an exception if not.
-static void checkCanBeRegistered(const ContextPtr & context, const String & function_name, const IAST & create_function_query, bool throw_if_exists)
+static void checkIsNotBuiltIn(const String & function_name, const IAST & create_function_query)
 {
     const bool is_wasm = typeid_cast<const ASTCreateWasmFunctionQuery *>(&create_function_query) != nullptr;
 
@@ -226,7 +238,18 @@ static void checkCanBeRegistered(const ContextPtr & context, const String & func
 
     if (WindowFunctionFactory::instance().hasNameOrAlias(function_name))
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The window function '{}' already exists", function_name);
+}
 
+static bool isBuiltInFunctionName(const String & function_name)
+{
+    return FunctionFactory::instance().hasNameOrAlias(function_name)
+        || AggregateFunctionFactory::instance().hasNameOrAlias(function_name)
+        || WindowFunctionFactory::instance().hasNameOrAlias(function_name);
+}
+
+/// Checks that a specified function can be registered, throws an exception if not.
+static void checkCanBeRegistered(const ContextPtr & context, const String & function_name, const IAST & create_function_query, bool throw_if_exists)
+{
     if (UserDefinedExecutableFunctionFactory::instance().has(function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "User defined executable function '{}' already exists", function_name);
 
@@ -236,7 +259,7 @@ static void checkCanBeRegistered(const ContextPtr & context, const String & func
         const auto & wasm_factory = UserDefinedWebAssemblyFunctionFactory::instance();
         const auto * create_wasm_query = typeid_cast<const ASTCreateWasmFunctionQuery *>(&create_function_query);
         const bool exists = create_wasm_query
-            ? wasm_factory.hasOverload(function_name, create_wasm_query->validateAndGetDefinition().argument_types)
+            ? wasm_factory.hasOverload(function_name, getArgumentTypes(*create_wasm_query))
             : wasm_factory.has(function_name);
         if (exists)
             throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "User defined wasm function '{}' already exists", function_name);
@@ -248,17 +271,17 @@ static void checkCanBeRegistered(const ContextPtr & context, const String & func
 
 static void checkCanBeUnregistered(const ContextPtr & context, const String & function_name)
 {
+    /// A stored function can have the name of a built-in (it can predate the built-in); it must stay droppable.
     /// A name that a built-in matches only in another letter case is not the built-in's to keep: it can
     /// belong to a WASM function, or to nothing, which `DROP FUNCTION IF EXISTS` must accept.
-    if (FunctionFactory::instance().hasExactNameOrAlias(function_name))
-        throw Exception(ErrorCodes::CANNOT_DROP_FUNCTION, "Cannot drop system function '{}'", function_name);
-
-    /// AggregateFunctionFactory check: skip if the name belongs to a WASM user-defined aggregate
-    /// function (dual-registered there but living in the WASM factory). ownsAggregateName() rather
-    /// than has(), because the aggregate registration stays behind after the function is dropped.
-    if ((AggregateFunctionFactory::instance().hasExactNameOrAlias(function_name)
-            && !UserDefinedWebAssemblyFunctionFactory::instance().ownsAggregateName(function_name))
-        || WindowFunctionFactory::instance().hasExactNameOrAlias(function_name))
+    /// The aggregate check skips a name that belongs to a WASM user-defined aggregate function (dual-registered
+    /// there but living in the WASM factory). `ownsAggregateName` rather than `has`, because the aggregate
+    /// registration stays behind after the function is dropped.
+    if (!context->getUserDefinedSQLObjectsStorage().has(function_name)
+        && (FunctionFactory::instance().hasExactNameOrAlias(function_name)
+            || (AggregateFunctionFactory::instance().hasExactNameOrAlias(function_name)
+                && !UserDefinedWebAssemblyFunctionFactory::instance().ownsAggregateName(function_name))
+            || WindowFunctionFactory::instance().hasExactNameOrAlias(function_name)))
         throw Exception(ErrorCodes::CANNOT_DROP_FUNCTION, "Cannot drop system function '{}'", function_name);
 
     if (UserDefinedExecutableFunctionFactory::instance().has(function_name, context)) // NOLINT(readability-static-accessed-through-instance)
@@ -307,6 +330,8 @@ bool UserDefinedSQLFunctionFactory::createFunction(const ContextMutablePtr & cur
 {
     if (const auto * create_sql_function_query = typeid_cast<const ASTCreateSQLFunctionQuery *>(create_function_query.get()))
         validateSQLFunction(create_sql_function_query->function_core, function_name);
+
+    checkIsNotBuiltIn(function_name, *create_function_query);
 
     return registerFunction(current_context, function_name, std::move(create_function_query), throw_if_exists, replace_if_exists);
 }
@@ -365,13 +390,16 @@ ASTPtr UserDefinedSQLFunctionFactory::get(const String & function_name) const
 ASTPtr UserDefinedSQLFunctionFactory::tryGet(const std::string & function_name) const
 {
     ASTPtr ast = getContext()->getUserDefinedSQLObjectsStorage().tryGet(function_name);
+    /// A definition stored under the name of a built-in is not used: the name means the built-in.
+    if (ast && isBuiltInFunctionName(function_name))
+        return nullptr;
     recordSQLUserDefinedFunctionUse(ast, function_name);
     return ast;
 }
 
 bool UserDefinedSQLFunctionFactory::has(const String & function_name) const
 {
-    return getContext()->getUserDefinedSQLObjectsStorage().has(function_name);
+    return getContext()->getUserDefinedSQLObjectsStorage().has(function_name) && !isBuiltInFunctionName(function_name);
 }
 
 VectorWithMemoryTracking<String> UserDefinedSQLFunctionFactory::getAllRegisteredNames() const

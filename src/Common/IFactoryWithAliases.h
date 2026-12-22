@@ -114,7 +114,7 @@ public:
 
     [[nodiscard]] bool hasNameOrAlias(const String & name) const
     {
-        return getMap().contains(name) || getCaseInsensitiveMap().contains(name) || isAlias(name);
+        return getMap().contains(name) || isAlias(name) || isCaseInsensitive(name);
     }
 
     /// Whether `name` is registered in exactly this spelling, rather than matching a case-insensitive

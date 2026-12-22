@@ -117,7 +117,7 @@ bool ParserTableExpression::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         }
     }
 
-    /// STREAM [CURSOR '{...}']
+    /// STREAM
     if (ParserKeyword(Keyword::STREAM).ignore(pos, expected))
     {
         ParserStreamSettings stream_settings_p;
@@ -474,6 +474,8 @@ It is applicable when selecting data from tables using the following table engin
 - `CollapsingMergeTree`
 - `VersionedCollapsingMergeTree`
 
+Since version 27.1, `FINAL` written on a view applies to the tables that the view's query reads, as the [final](/reference/settings/session-settings/other#final) setting does. Earlier versions ignored it, unless the view was a plain `SELECT` from one `Distributed` table.
+
 `SELECT` queries with `FINAL` are executed in parallel. The [max_final_threads](/reference/settings/session-settings/max#max_final_threads) setting limits the number of threads used.
 
 ### Drawbacks {#drawbacks}
@@ -773,6 +775,23 @@ key4    f    2    3    4            0    0    \N
 The `ON` section may be an arbitrary boolean expression over the columns of both tables, such as a range check, an arithmetic comparison, or a call to a scalar function. When it contains no equality between the two tables, there is no JOIN key to match rows on. A pair of inequality conditions is executed by `inequality` whenever that algorithm is listed in [`join_algorithm`](/reference/settings/session-settings/join#join_algorithm), with no requirement that it come first, because no other `join_algorithm` value can execute such a condition. The default value of `join_algorithm` includes `inequality` since version 26.8. Any other condition is executed as a [block nested loop join](https://en.wikipedia.org/wiki/Nested_loop_join): the right table is materialized and the condition is evaluated on every pair of rows. An `ALL INNER JOIN` takes the equivalent form of a `CROSS JOIN` with the condition as a filter.
 
 The block nested loop join supports every JOIN type and strictness except `ASOF JOIN`, `PASTE JOIN` and `ANY FULL JOIN`. It is not one of the `join_algorithm` values: it is the last resort, used only when no other algorithm can execute the condition. In `EXPLAIN` output it appears as a `BlockNestedLoopJoin` step. When [`allow_block_nested_loop_join`](/reference/settings/session-settings/allow#allow_block_nested_loop_join) is disabled, a query that would need it is rejected with `INVALID_JOIN_ON_EXPRESSION`.
+
+### Spatial JOIN {#spatial-join}
+
+A JOIN on a spatial predicate does not have to examine every pair of rows. When the `ON` section contains a call to [`pointInPolygon`](/reference/functions/regular-functions/geo/coordinates#pointInPolygon), `polygonsIntersectCartesian` or `polygonsWithinCartesian` that takes one geometry from each table, the block nested loop join builds an R-tree over the bounding boxes of the geometries of the right table, and evaluates the condition only on the pairs of rows whose bounding boxes intersect:
+
+```sql
+SELECT p.id, z.name
+FROM points AS p
+JOIN zones AS z ON pointInPolygon(p.location, z.shape);
+```
+
+The geometries must have native types: `Point`, `Ring`, `Polygon`, `MultiPolygon`, or tuples and arrays of the same structure. A geometry stored as WKB can be converted in the `ON` section, as in `pointInPolygon(p.location, readWKBPolygon(z.wkb))`, if there are no other conditions in it. All JOIN types and strictnesses of the block nested loop join are supported, and an `ALL INNER JOIN` as well as a `CROSS JOIN` with the predicate in `WHERE` use the index too. In `EXPLAIN actions = 1` output the `BlockNestedLoopJoin` step has a `Spatial index` line.
+
+The index is also used for a WebAssembly user-defined function of two native geometries that is created with the setting `is_spatial_predicate = 1`. With this setting the author of the function guarantees that it returns 0 for geometries with disjoint bounding boxes.
+
+The predicate is not evaluated on the pairs of rows that the index skips, so an exception that it would throw there, for example for an invalid polygon, may not be thrown. The setting [`use_spatial_index_in_join`](/reference/settings/session-settings/use#use_spatial_index_in_join) turns the index off.
+
 
 **Example**
 
@@ -1645,6 +1664,14 @@ Approximated query processing can be useful in the following cases:
 <Note>
 You can only use sampling with the tables in the [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) family, and only if the sampling expression was specified during table creation (see [MergeTree engine](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-creating-a-table)).
 </Note>
+
+Since version 27.1, `SAMPLE` written on a view applies to the table that each `SELECT` of the view reads. That table must support sampling, as above. A view does not support sampling if:
+
+- a `SELECT` of the view has a `JOIN`, a subquery in `FROM`, its own `SAMPLE`, or no table;
+- the view uses `INTERSECT` or `EXCEPT`;
+- the view is `SQL SECURITY NONE`, or `SQL SECURITY DEFINER` and read by a user other than its definer.
+
+Earlier versions ignored `SAMPLE` on a view, unless the view was a plain `SELECT` from one `Distributed` table.
 
 The features of data sampling are listed below:
 
