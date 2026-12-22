@@ -1548,7 +1548,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
                         pc.used_by_key_condition = true;
                         pc.is_spatial_bbox_column = true;
                         /// Phase A's injected columns are statistics-only: SIZE_MAX is a step
-                        /// index ReadManager never matches, so their data is never decoded.
+                        /// index ReadManager never matches, so their data is not decoded,
+                        /// unless a step reads them, see `preparePrewhere`.
                         if (injected_bbox_columns.contains(pc.name))
                             pc.first_step_to_calculate = SIZE_MAX;
                     }
@@ -2462,8 +2463,13 @@ void Reader::preparePrewhere()
                 output_info.step_idx = step_idx + 1;
 
                 for (size_t primitive_idx = output_info.primitive_start; primitive_idx < output_info.primitive_end; ++primitive_idx)
-                    if (primitive_columns[primitive_idx].first_step_to_calculate == 0)
-                        primitive_columns[primitive_idx].first_step_to_calculate = steps.size() + 1;
+                {
+                    /// `SIZE_MAX` marks the bounding box columns that were added for their statistics only. A step
+                    /// that reads them, such as `bbox_row_prefilter`, needs their data too.
+                    size_t & first_step = primitive_columns[primitive_idx].first_step_to_calculate;
+                    if (first_step == 0 || first_step == SIZE_MAX)
+                        first_step = steps.size() + 1;
+                }
             }
             else
             {
