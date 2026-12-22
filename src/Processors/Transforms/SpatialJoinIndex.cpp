@@ -104,7 +104,8 @@ std::optional<Float64> tryGetSpatialMargin(const ActionsDAG::Node & node)
         return {};
 
     const auto & distance = *node.children[argument];
-    if (distance.type != ActionsDAG::ActionType::COLUMN || !distance.column || distance.column->empty()
+    /// The size of a constant in an `ActionsDAG` can be 0, but it still has a value.
+    if (distance.type != ActionsDAG::ActionType::COLUMN || !distance.column || !isColumnConst(*distance.column)
         || !isNativeNumber(distance.result_type))
         return {};
 

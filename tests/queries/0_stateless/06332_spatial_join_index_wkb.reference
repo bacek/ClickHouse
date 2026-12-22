@@ -45,6 +45,9 @@ boxes at a distance: (5, 5) is 3 away from the first square and 5 away from the 
 []
 [0]
 [0,1]
+the index is used for a constant distance only
+1
+0
 a distance that is not a constant
 2
 large and small geometries on the left, candidates in many blocks on the right

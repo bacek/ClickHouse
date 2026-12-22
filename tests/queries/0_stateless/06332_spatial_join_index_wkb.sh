@@ -64,6 +64,9 @@ SELECT arraySort(groupArray(s.id)) FROM geometries JOIN squares AS s ON wkb_dwit
 SELECT arraySort(groupArray(s.id)) FROM geometries JOIN squares AS s ON wkb_dwithin(geometries.g, s.g, 3) WHERE name = 'point (5, 5)';
 SELECT arraySort(groupArray(s.id)) FROM squares AS s JOIN geometries ON wkb_dwithin(s.g, geometries.g, 5) WHERE name = 'point (5, 5)';
 
+SELECT 'the index is used for a constant distance only';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT 1 FROM geometries JOIN squares AS s ON wkb_dwithin(geometries.g, s.g, 3)) WHERE explain LIKE '%Spatial index%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT 1 FROM geometries JOIN squares AS s ON wkb_dwithin(geometries.g, s.g, materialize(3.))) WHERE explain LIKE '%Spatial index%';
 SELECT 'a distance that is not a constant';
 SELECT count() FROM geometries JOIN squares AS s ON wkb_dwithin(geometries.g, s.g, materialize(0.)) WHERE name = 'point (5, 5)';
 
