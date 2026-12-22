@@ -240,11 +240,14 @@ static void checkIsNotBuiltIn(const String & function_name, const IAST & create_
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The window function '{}' already exists", function_name);
 }
 
-static bool isBuiltInFunctionName(const String & function_name)
+/// Whether the name of a stored function means a built-in instead. See `isBuiltInName` for the rule for WASM functions.
+static bool isHiddenByBuiltIn(const String & function_name, const IAST & create_function_query)
 {
-    return FunctionFactory::instance().hasNameOrAlias(function_name)
-        || AggregateFunctionFactory::instance().hasNameOrAlias(function_name)
-        || WindowFunctionFactory::instance().hasNameOrAlias(function_name);
+    const bool is_wasm = create_function_query.as<ASTCreateWasmFunctionQuery>() != nullptr;
+    return isBuiltInName(FunctionFactory::instance(), function_name, is_wasm)
+        || (isBuiltInName(AggregateFunctionFactory::instance(), function_name, is_wasm)
+            && !UserDefinedWebAssemblyFunctionFactory::instance().ownsAggregateName(function_name))
+        || isBuiltInName(WindowFunctionFactory::instance(), function_name, is_wasm);
 }
 
 /// Checks that a specified function can be registered, throws an exception if not.
@@ -391,7 +394,7 @@ ASTPtr UserDefinedSQLFunctionFactory::tryGet(const std::string & function_name) 
 {
     ASTPtr ast = getContext()->getUserDefinedSQLObjectsStorage().tryGet(function_name);
     /// A definition stored under the name of a built-in is not used: the name means the built-in.
-    if (ast && isBuiltInFunctionName(function_name))
+    if (ast && isHiddenByBuiltIn(function_name, *ast))
         return nullptr;
     recordSQLUserDefinedFunctionUse(ast, function_name);
     return ast;
@@ -399,7 +402,8 @@ ASTPtr UserDefinedSQLFunctionFactory::tryGet(const std::string & function_name) 
 
 bool UserDefinedSQLFunctionFactory::has(const String & function_name) const
 {
-    return getContext()->getUserDefinedSQLObjectsStorage().has(function_name) && !isBuiltInFunctionName(function_name);
+    const ASTPtr ast = getContext()->getUserDefinedSQLObjectsStorage().tryGet(function_name);
+    return ast && !isHiddenByBuiltIn(function_name, *ast);
 }
 
 VectorWithMemoryTracking<String> UserDefinedSQLFunctionFactory::getAllRegisteredNames() const
