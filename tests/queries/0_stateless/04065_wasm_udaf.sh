@@ -8,7 +8,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 << 'EOF'
+${CLICKHOUSE_CLIENT} << 'EOF'
 DROP FUNCTION IF EXISTS wasm_udaf_sum;
 DROP FUNCTION IF EXISTS wasm_udaf_count;
 DELETE FROM system.webassembly_modules WHERE name = 'udaf_test';
@@ -17,7 +17,7 @@ EOF
 cat "${CUR_DIR}/wasm/udaf_sum.wasm" | ${CLICKHOUSE_CLIENT} \
     --query "INSERT INTO system.webassembly_modules (name, code) SELECT 'udaf_test', code FROM input('code String') FORMAT RawBlob"
 
-${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 << 'EOF'
+${CLICKHOUSE_CLIENT} << 'EOF'
 
 CREATE FUNCTION wasm_udaf_sum
     LANGUAGE WASM ABI BUFFERED_V1 FROM 'udaf_test' :: 'sum_f64'
@@ -110,7 +110,7 @@ EOF
 cat "${CUR_DIR}/wasm/udaf_sum.wasm" | ${CLICKHOUSE_CLIENT} \
     --query "INSERT INTO system.webassembly_modules (name, code) SELECT 'udaf_msgpack_test', code FROM input('code String') FORMAT RawBlob"
 
-${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 << 'EOF'
+${CLICKHOUSE_CLIENT} << 'EOF'
 
 CREATE FUNCTION wasm_udaf_sum_msgpack
     LANGUAGE WASM ABI BUFFERED_V1 FROM 'udaf_msgpack_test' :: 'sum_f64_msgpack'

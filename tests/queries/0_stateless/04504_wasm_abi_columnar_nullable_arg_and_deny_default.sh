@@ -17,7 +17,7 @@ cat "${CUR_DIR}/wasm/columnar_abi.wasm" \
   | ${CLICKHOUSE_CLIENT} --query \
     "INSERT INTO system.webassembly_modules (name, code) SELECT 'columnar_abi_nullable_arg', code FROM input('code String') FORMAT RawBlob"
 
-${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 << 'EOF'
+${CLICKHOUSE_CLIENT} << 'EOF'
 
 -- array_of_len_col(s String) -> Array(UInt64) returns [byte_len(s)] per row. Since
 -- Array(UInt64) cannot be inside Nullable, useDefaultImplementationForNulls() is false

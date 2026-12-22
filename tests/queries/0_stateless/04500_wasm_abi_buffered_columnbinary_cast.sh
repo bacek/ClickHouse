@@ -17,7 +17,7 @@ cat "${CUR_DIR}/wasm/columnar_abi.wasm" \
   | ${CLICKHOUSE_CLIENT} --query \
     "INSERT INTO system.webassembly_modules (name, code) SELECT 'columnar_abi_buffered_cast', code FROM input('code String') FORMAT RawBlob"
 
-${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 << 'EOF'
+${CLICKHOUSE_CLIENT} << 'EOF'
 
 -- add_offset_col(s String, n UInt64) reads n as a raw 8-byte UInt64 from the wire.
 -- Declared as BUFFERED_V1 + serialization_format = 'ColumnBinary' to exercise the
