@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <optional>
 
 namespace CurrentMetrics
@@ -246,10 +247,11 @@ private:
     }
 };
 
-SpatialBox enlarge(SpatialBox box)
+SpatialBox enlarge(SpatialBox box, Float64 margin)
 {
-    const Float64 magnitude = std::max({1.0, std::abs(box.min_x), std::abs(box.min_y), std::abs(box.max_x), std::abs(box.max_y)});
-    const Float64 padding = magnitude * BOX_PADDING;
+    const Float64 magnitude
+        = std::max({1.0, std::abs(box.min_x), std::abs(box.min_y), std::abs(box.max_x), std::abs(box.max_y)}) + margin;
+    const Float64 padding = margin + magnitude * BOX_PADDING;
     return {box.min_x - padding, box.min_y - padding, box.max_x + padding, box.max_y + padding};
 }
 
@@ -319,6 +321,16 @@ void runInParallel(std::optional<ThreadPool> & pool, size_t num_threads, size_t 
 
 std::optional<SpatialBox> tryGetWKBBox(std::string_view wkb)
 {
+    /// Most of the rows are often points, and there is nothing to parse in a little-endian point without other dimensions.
+    static constexpr std::string_view POINT_HEADER{"\x01\x01\x00\x00\x00", 5};
+    if (wkb.size() == POINT_HEADER.size() + 2 * sizeof(Float64) && memcmp(wkb.data(), POINT_HEADER.data(), POINT_HEADER.size()) == 0)
+    {
+        const auto x = unalignedLoadLittleEndian<Float64>(wkb.data() + POINT_HEADER.size());
+        const auto y = unalignedLoadLittleEndian<Float64>(wkb.data() + POINT_HEADER.size() + sizeof(Float64));
+        if (!std::isfinite(x) || !std::isfinite(y))
+            return {};
+        return SpatialBox{x, y, x, y};
+    }
     return WKBBoxReader(wkb).read();
 }
 
@@ -370,34 +382,34 @@ void SpatialBox::extend(const SpatialBox & other)
     max_y = std::max(max_y, other.max_y);
 }
 
-static SpatialBoxes computeWKBBoxes(const IColumn & column, bool can_match_without_box)
+void SpatialBoxReader::readWKB(size_t begin, size_t end, SpatialBoxes & boxes) const
 {
-    const auto * nullable = typeid_cast<const ColumnNullable *>(&column);
-    const auto & strings = assert_cast<const ColumnString &>(nullable ? nullable->getNestedColumn() : column);
+    const auto * nullable = typeid_cast<const ColumnNullable *>(full_column.get());
+    const auto & strings = assert_cast<const ColumnString &>(nullable ? nullable->getNestedColumn() : *full_column);
 
-    SpatialBoxes boxes(strings.size());
-    for (size_t row = 0; row < boxes.size(); ++row)
+    for (size_t row = begin; row < end; ++row)
     {
         std::optional<SpatialBox> box;
         if (!nullable || !nullable->isNullAt(row))
             box = tryGetWKBBox(strings.getDataAt(row));
 
         if (box)
-            boxes[row] = enlarge(*box);
-        else if (can_match_without_box)
-            boxes[row] = UNBOUNDED_BOX;
+            boxes.push_back(enlarge(*box, key.margin));
+        else
+            boxes.push_back(key.can_match_without_box ? UNBOUNDED_BOX : SpatialBox{});
     }
-    return boxes;
 }
 
-static SpatialBoxes computeBoxesWithoutMargin(const ColumnPtr & column, const DataTypePtr & type, bool can_match_without_box)
+SpatialBoxReader::SpatialBoxReader(const ColumnPtr & column, const DataTypePtr & type, const SpatialKeyColumn & key_)
+    : key(key_)
+    , full_column(recursiveRemoveSparse(column->convertToFullIfWrapped()))
 {
-    const size_t num_rows = column->size();
-    const ColumnPtr full_column = recursiveRemoveSparse(column->convertToFullIfWrapped());
     if (isWKBType(type))
-        return computeWKBBoxes(*full_column->convertToFullColumnIfLowCardinality(), can_match_without_box);
+    {
+        full_column = full_column->convertToFullColumnIfLowCardinality();
+        return;
+    }
 
-    VectorWithMemoryTracking<const ColumnArray *> levels;
     const IColumn * current = full_column.get();
     const IDataType * current_type = type.get();
     while (const auto * array = typeid_cast<const ColumnArray *>(current))
@@ -418,8 +430,20 @@ static SpatialBoxes computeBoxesWithoutMargin(const ColumnPtr & column, const Da
     {
         return castColumn({tuple->getColumnPtr(i), tuple_type->getElement(i), ""}, float64_type)->convertToFullColumnIfConst();
     };
-    const ColumnPtr x_column = get_coordinates(0);
-    const ColumnPtr y_column = get_coordinates(1);
+    x_column = get_coordinates(0);
+    y_column = get_coordinates(1);
+}
+
+void SpatialBoxReader::read(size_t begin, size_t end, SpatialBoxes & boxes) const
+{
+    boxes.clear();
+    boxes.reserve(end - begin);
+    if (!x_column)
+    {
+        readWKB(begin, end, boxes);
+        return;
+    }
+
     const auto & x = assert_cast<const ColumnFloat64 &>(*x_column).getData();
     const auto & y = assert_cast<const ColumnFloat64 &>(*y_column).getData();
 
@@ -431,37 +455,28 @@ static SpatialBoxes computeBoxesWithoutMargin(const ColumnPtr & column, const Da
         return row;
     };
 
-    SpatialBoxes boxes(num_rows);
-    size_t begin = 0;
-    for (size_t row = 0; row < num_rows; ++row)
+    size_t point_begin = first_point(begin);
+    for (size_t row = begin; row < end; ++row)
     {
-        const size_t end = first_point(row + 1);
+        const size_t point_end = first_point(row + 1);
 
         SpatialBox box;
         bool is_finite = true;
-        for (size_t i = begin; i < end; ++i)
+        for (size_t i = point_begin; i < point_end; ++i)
         {
             is_finite &= std::isfinite(x[i]) && std::isfinite(y[i]);
             box.extend({x[i], y[i], x[i], y[i]});
         }
 
-        if (begin != end && is_finite)
-            boxes[row] = enlarge(box);
-        else if (can_match_without_box || (begin != end && !levels.empty()))
-            boxes[row] = UNBOUNDED_BOX;
-        begin = end;
+        const bool has_points = point_begin != point_end;
+        if (has_points && is_finite)
+            boxes.push_back(enlarge(box, key.margin));
+        else if (key.can_match_without_box || (has_points && !levels.empty()))
+            boxes.push_back(UNBOUNDED_BOX);
+        else
+            boxes.emplace_back();
+        point_begin = point_end;
     }
-    return boxes;
-}
-
-SpatialBoxes computeSpatialBoxes(const ColumnPtr & column, const DataTypePtr & type, const SpatialKeyColumn & key)
-{
-    auto boxes = computeBoxesWithoutMargin(column, type, key.can_match_without_box);
-    if (key.margin > 0)
-        for (auto & box : boxes)
-            if (!box.empty())
-                box = enlarge({box.min_x - key.margin, box.min_y - key.margin, box.max_x + key.margin, box.max_y + key.margin});
-    return boxes;
 }
 
 SpatialJoinIndex::SpatialJoinIndex(std::span<const SpatialBoxes> boxes, size_t max_threads)
@@ -610,13 +625,83 @@ SpatialJoinIndex::SpatialJoinIndex(std::span<const SpatialBoxes> boxes, size_t m
             }
         });
     }
+
+    if (num_leaves <= MAX_LEAVES_WITH_GRID)
+        buildGrid();
+}
+
+SpatialJoinIndex::GridRange SpatialJoinIndex::getGridRange(const SpatialBox & box) const
+{
+    /// Monotonic, so the ranges of two boxes that intersect overlap.
+    auto get_cell = [](Float64 value, Float64 origin, Float64 scale)
+    {
+        return static_cast<UInt32>(static_cast<Int32>(std::clamp((value - origin) * scale, 0.0, static_cast<Float64>(GRID_SIZE - 1))));
+    };
+    const auto & extent = nodes.back();
+    return {
+        get_cell(box.min_x, extent.min_x, grid_scale_x),
+        get_cell(box.max_x, extent.min_x, grid_scale_x),
+        get_cell(box.min_y, extent.min_y, grid_scale_y),
+        get_cell(box.max_y, extent.min_y, grid_scale_y)};
+}
+
+void SpatialJoinIndex::buildGrid()
+{
+    const auto & extent = nodes.back();
+    const Float64 size_x = extent.max_x - extent.min_x;
+    const Float64 size_y = extent.max_y - extent.min_y;
+    grid_scale_x = GRID_SIZE / size_x;
+    grid_scale_y = GRID_SIZE / size_y;
+    /// There is an unbounded box, or all boxes are on one line, or the numbers are out of range.
+    if (!std::isfinite(size_x) || !std::isfinite(size_y) || !std::isfinite(grid_scale_x) || !std::isfinite(grid_scale_y)
+        || grid_scale_x <= 0 || grid_scale_y <= 0)
+        return;
+
+    grid.resize_fill(GRID_SIZE * GRID_SIZE / 64, 0);
+    for (const auto & leaf : leaves)
+    {
+        const auto range = getGridRange(leaf);
+        for (size_t y = range.min_y; y <= range.max_y; ++y)
+        {
+            const size_t begin = y * GRID_SIZE + range.min_x;
+            const size_t end = y * GRID_SIZE + range.max_x;
+            const UInt64 first_mask = ~UInt64(0) << (begin % 64);
+            const UInt64 last_mask = ~UInt64(0) >> (63 - end % 64);
+            if (begin / 64 == end / 64)
+            {
+                grid[begin / 64] |= first_mask & last_mask;
+                continue;
+            }
+            grid[begin / 64] |= first_mask;
+            for (size_t word = begin / 64 + 1; word < end / 64; ++word)
+                grid[word] = ~UInt64(0);
+            grid[end / 64] |= last_mask;
+        }
+    }
+}
+
+bool SpatialJoinIndex::mayIntersectLeaf(const SpatialBox & box) const
+{
+    if (!nodes.back().intersects(box))
+        return false;
+    if (grid.empty())
+        return true;
+
+    const auto range = getGridRange(box);
+    if (range.max_x - range.min_x >= MAX_CHECKED_CELLS || range.max_y - range.min_y >= MAX_CHECKED_CELLS)
+        return true;
+    for (size_t y = range.min_y; y <= range.max_y; ++y)
+        for (size_t x = range.min_x; x <= range.max_x; ++x)
+            if ((grid[(y * GRID_SIZE + x) / 64] >> (x % 64)) & 1)
+                return true;
+    return false;
 }
 
 void SpatialJoinIndex::start(Search & search, const SpatialBox & box) const
 {
     search.box = box;
     search.stack.clear();
-    if (!nodes.empty() && !box.empty() && nodes.back().intersects(box))
+    if (!nodes.empty() && !box.empty() && mayIntersectLeaf(box))
         search.stack.emplace_back(static_cast<UInt32>(level_offsets.size() - 2), 0);
 }
 
