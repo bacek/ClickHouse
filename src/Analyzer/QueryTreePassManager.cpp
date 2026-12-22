@@ -27,7 +27,6 @@
 #include <Analyzer/Passes/ConvertOrLikeChainPass.h>
 #include <Analyzer/Passes/ConvertQueryToCNFPass.h>
 #include <Analyzer/Passes/CrossToInnerJoinPass.h>
-#include <Analyzer/Passes/SpatialPredicateJoinPass.h>
 #include <Analyzer/Passes/DisableParallelReplicasPass.h>
 #include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
 #include <Analyzer/Passes/FuseFunctionsPass.h>
@@ -388,7 +387,6 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<RewriteAggregateFunctionOrNullPass>());
 
     manager.addPass(std::make_unique<CrossToInnerJoinPass>());
-    manager.addPass(std::make_unique<SpatialPredicateJoinPass>());
     manager.addPass(std::make_unique<ShardNumColumnToFunctionPass>());
 
     manager.addPass(std::make_unique<InjectRandomOrderIfNoOrderByPass>());

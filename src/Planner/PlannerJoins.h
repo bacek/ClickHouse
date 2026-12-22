@@ -47,17 +47,12 @@ struct JoinAlgorithmParams
     std::chrono::milliseconds lock_acquire_timeout{};
 
     std::optional<UInt64> rhs_size_estimation;
-    std::optional<UInt64> lhs_size_estimation;
     /// The previous complete probe of this join, read once from the statistics of the join output.
     std::optional<HashJoinMatchEntry> previous_run;
     /// See `IJoin::getProbeStreamsCutoff`.
     size_t probe_streams_cutoff = 0;
     std::optional<UInt64> result_rows_estimation;
 
-    /// When true, automatically swap build/probe sides for spatial R-tree joins
-    /// if the right side is much larger than the left. Controlled by
-    /// query_plan_spatial_rtree_swap_table.
-    bool spatial_rtree_swap_table = true;
     /// The rows of the right side from this host's own estimate of its read, for the choice of packed `String` keys when
     /// `rhs_size_estimation` is unknown, with or without statistics of the key.
     std::optional<UInt64> local_rhs_rows_estimation;

@@ -527,7 +527,7 @@ static bool canMergeExpressionIntoJoinGraph(const ActionsDAG & dag, bool merge_e
 }
 
 /// Whether the join is a spatial predicate join: a single `ON` condition that is a spatial predicate,
-/// which is executed by `SpatialRTreeJoin`. Its best layout depends on the shape of the geometries
+/// which can use the spatial index of `BlockNestedLoopJoinStep`. Its best layout depends on the shape of the geometries
 /// (points against polygons), not on row counts, so the join reordering leaves it as it is.
 static bool isSpatialPredicateJoin(const JoinOperator & join_operator)
 {
@@ -1968,28 +1968,14 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     auto kind = join_operator.kind;
     auto locality = join_operator.locality;
     const auto set_operation = join_operator.set_operation;
-    /// SpatialRTreeJoin has its own side-swap heuristic, see `isSpatialPredicateJoin`.
-    const bool is_spatial = isSpatialPredicateJoin(join_operator);
-
     if (!optimization_settings.query_plan_optimize_join_order_limit
         || (strictness != JoinStrictness::All && !isSwapOnlyJoinStrictness(strictness))
         || locality != JoinLocality::Unspecified
         || kind == JoinKind::Paste
         || !join_operator.residual_filter.empty()
-        || is_spatial
+        || isSpatialPredicateJoin(join_operator)
     )
     {
-        if (is_spatial && node.children.size() >= 2)
-        {
-            /// Record per-side row estimates so the join can decide whether to swap sides.
-            /// Join reordering is skipped for spatial predicates, so nothing else fills these in.
-            auto [left_label, right_label] = join_step->getInputLabels();
-            RelationEstimateInfo left_info{.name = left_label};
-            RelationEstimateInfo right_info{.name = right_label};
-            left_info.estimated_rows = estimateReadRowsCount(*node.children[0]).estimated_rows;
-            right_info.estimated_rows = estimateReadRowsCount(*node.children[1]).estimated_rows;
-            join_step->setInputRelations(std::move(left_info), std::move(right_info));
-        }
         join_step->setOptimized();
         return;
     }

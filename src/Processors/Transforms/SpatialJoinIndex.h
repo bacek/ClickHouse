@@ -7,7 +7,9 @@
 #include <Interpreters/ActionsDAG.h>
 
 #include <limits>
+#include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 
 namespace DB
@@ -47,6 +49,9 @@ struct SpatialBox
 };
 
 using SpatialBoxes = VectorWithMemoryTracking<SpatialBox>;
+
+/// Returns nothing if `wkb` is not a valid geometry in the WKB format, or has no finite bounding box.
+std::optional<SpatialBox> tryGetWKBBox(std::string_view wkb);
 
 /// The column of an input of a join with the geometries to match by their bounding boxes.
 struct SpatialKeyColumn

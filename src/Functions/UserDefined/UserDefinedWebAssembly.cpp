@@ -12,7 +12,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
-#include <Interpreters/SpatialRTreeJoin.h>
+#include <Processors/Transforms/SpatialJoinIndex.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnLowCardinality.h>
@@ -1478,47 +1478,26 @@ public:
                 return nullptr;
         }
 
-        double cminx, cminy, cmaxx, cmaxy;
-        try
-        {
-            const auto cbox = SpatialRTreeJoin::wkbBBox(constant->getDataAt(0));
-            cminx = boost::geometry::get<boost::geometry::min_corner, 0>(cbox) - expand;
-            cminy = boost::geometry::get<boost::geometry::min_corner, 1>(cbox) - expand;
-            cmaxx = boost::geometry::get<boost::geometry::max_corner, 0>(cbox) + expand;
-            cmaxy = boost::geometry::get<boost::geometry::max_corner, 1>(cbox) + expand;
-        }
-        catch (...)
-        {
-            /// A constant the scanner cannot read is left to the guest, which reports it properly.
+        /// A constant without a box is left to the guest, which reports invalid WKB properly.
+        auto constant_box = tryGetWKBBox(constant->getDataAt(0));
+        if (!constant_box)
             return nullptr;
-        }
+        constant_box->min_x -= expand;
+        constant_box->min_y -= expand;
+        constant_box->max_x += expand;
+        constant_box->max_y += expand;
 
         IColumn::Filter candidate(rows);
         size_t num_candidates = 0;
         for (size_t i = 0; i < rows; ++i)
         {
+            /// Only a pair of separated boxes is answered here. The rest belongs to the guest: NULLs, empty geometries and
+            /// invalid WKB, so that its own error surfaces.
             bool is_candidate = true;
-            if (varying_nulls && varying_nulls[i])
+            if (!varying_nulls || !varying_nulls[i])
             {
-                /// NULL semantics belong to the guest.
-                candidate[i] = 1;
-                ++num_candidates;
-                continue;
-            }
-            try
-            {
-                const auto rbox = SpatialRTreeJoin::wkbBBox(varying->getDataAt(i));
-                /// Written so that NaN coordinates (empty geometries) stay candidates: only a
-                /// provably separated pair is answered on the host.
-                is_candidate = !(boost::geometry::get<boost::geometry::max_corner, 0>(rbox) < cminx
-                    || boost::geometry::get<boost::geometry::min_corner, 0>(rbox) > cmaxx
-                    || boost::geometry::get<boost::geometry::max_corner, 1>(rbox) < cminy
-                    || boost::geometry::get<boost::geometry::min_corner, 1>(rbox) > cmaxy);
-            }
-            catch (...)
-            {
-                /// Malformed or unsupported WKB goes to the guest so its own error surfaces.
-                is_candidate = true;
+                const auto box = tryGetWKBBox(varying->getDataAt(i));
+                is_candidate = !box || box->intersects(*constant_box);
             }
             candidate[i] = is_candidate;
             num_candidates += is_candidate;
@@ -3374,7 +3353,7 @@ struct WebAssemblyFunctionSettingsConstraits : public IHints<>
         /// Whether bbox-disjoint pruning is safe for this function (see IFunctionBase::isSpatialPredicate).
         {"is_spatial_predicate", SettingBool{}.withDefault(false)},
         /// For distance predicates (e.g. st_dwithin): 0-based index of the constant distance
-        /// argument. SpatialRTreeJoin expands the R-tree query bbox by this amount.
+        /// argument. The spatial index of a join expands the bounding boxes by this amount.
         /// -1 (default) means no expansion.
         {"spatial_expand_arg", SettingInt64{}.withDefault(-1)},
         /// For a two-geometry predicate: the UInt8 it returns whenever the two bounding boxes are

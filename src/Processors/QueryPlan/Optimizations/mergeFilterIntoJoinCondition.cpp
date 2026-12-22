@@ -139,13 +139,6 @@ ExpressionSide getExpressionSide(
 
 using JoinConditionParts = VectorWithMemoryTracking<ActionsDAG>;
 
-struct ExtractedJoinConditions
-{
-    JoinConditionParts equality;
-    JoinConditionParts spatial;
-    bool trivial_filter = false;
-};
-
 /// A conjunct left alone once the others moved into the JOIN loses the boolean conversion the
 /// enclosing `and` gave it, so it has to be converted explicitly.
 const ActionsDAG::Node & createResultPredicate(
@@ -342,7 +335,7 @@ ActionsDAG::NodeRawConstPtrs getConjunctsForSpatialJoin(
     return {};
 }
 
-ExtractedJoinConditions extractActionsForJoinCondition(
+std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
     ActionsDAG & filter_dag,
     const std::string & filter_name,
     const Names & left_stream_available_columns,
@@ -371,8 +364,7 @@ ExtractedJoinConditions extractActionsForJoinCondition(
     auto conjuncts_list = getConjunctsList(predicate);
     const auto written_conjuncts = getConjunctsInWrittenOrder(predicate);
 
-    JoinConditionParts equality_parts;
-    JoinConditionParts spatial_parts;
+    JoinConditionParts result;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> conjuncts_to_replace;
     ActionsDAG::NodeRawConstPtrs rejected_conjuncts;
     rejected_conjuncts.reserve(conjuncts_list.size());
@@ -433,81 +425,32 @@ ExtractedJoinConditions extractActionsForJoinCondition(
                 if (JoinCommon::keyMatchesValuesEqualsRejects(lhs->result_type) || JoinCommon::keyMatchesValuesEqualsRejects(rhs->result_type))
                 {
                     if (join_condition_names.insert(conjunct->result_name).second)
-                        equality_parts.emplace_back(std::move(condition));
+                        result.emplace_back(std::move(condition));
                     rejected_conjuncts.push_back(conjunct);
                     continue;
                 }
 
-                equality_parts.emplace_back(std::move(condition));
+                result.emplace_back(std::move(condition));
                 conjuncts_to_replace.insert(conjunct);
                 continue;
             }
         }
-
-        bool is_spatial = conjunct->type == ActionsDAG::ActionType::FUNCTION
-            && conjunct->function_base
-            && conjunct->function_base->isSpatialPredicate()
-            && !(extract_spatial_predicate && isIndexableSpatialPredicate(*conjunct));
-        if (is_spatial)
-        {
-            /// SpatialRTreeJoin requires each argument to be a direct column reference
-            /// (only ALIAS→INPUT chains; no FUNCTION wrapping). If any arg is wrapped,
-            /// HashJoin fallback with INNER+empty-keys+residual doesn't do a cross product,
-            /// so we must leave such predicates in the WHERE filter instead.
-            auto arg_resolves_to_input = [](const ActionsDAG::Node * node) -> bool
-            {
-                while (node)
-                {
-                    if (node->type == ActionsDAG::ActionType::INPUT)
-                        return true;
-                    if (node->type != ActionsDAG::ActionType::ALIAS || node->children.empty())
-                        return false;
-                    node = node->children[0];
-                }
-                return false;
-            };
-            bool all_args_direct = std::all_of(
-                conjunct->children.begin(), conjunct->children.end(), arg_resolves_to_input);
-            if (!all_args_direct)
-            {
-                rejected_conjuncts.push_back(conjunct);
-                continue;
-            }
-
-            /// Check that the predicate inputs span both tables.
-            auto inputs = getExpressionInputs(conjunct);
-            bool has_left = false;
-            bool has_right = false;
-            for (const auto * inp : inputs)
-            {
-                has_left  |= left_stream_allowed_nodes.contains(inp);
-                has_right |= right_stream_allowed_nodes.contains(inp);
-            }
-            if (has_left && has_right)
-            {
-                spatial_parts.emplace_back(ActionsDAG::cloneSubDAG({ conjunct }, true));
-                conjuncts_to_replace.insert(conjunct);
-                continue;
-            }
-        }
-
         rejected_conjuncts.push_back(conjunct);
     }
 
     /// A join key found above gives a hash join, which is better than anything a spatial predicate can do.
-    if (extract_spatial_predicate && equality_parts.empty() && spatial_parts.empty())
+    if (extract_spatial_predicate && result.empty())
     {
         for (const auto * conjunct : getConjunctsForSpatialJoin(
                  filter_dag, written_conjuncts, left_stream_allowed_nodes, right_stream_allowed_nodes))
         {
-            equality_parts.emplace_back(ActionsDAG::cloneSubDAG({ conjunct }, true));
+            result.emplace_back(ActionsDAG::cloneSubDAG({ conjunct }, true));
             conjuncts_to_replace.insert(conjunct);
         }
         std::erase_if(rejected_conjuncts, [&](const auto * conjunct) { return conjuncts_to_replace.contains(conjunct); });
     }
 
     const auto trivial_filter = rejected_conjuncts.empty();
-    JoinConditionParts result = std::move(equality_parts);
     if (!conjuncts_to_replace.empty())
     {
         /// There's a non-empty list of extracted condition parts.
@@ -566,7 +509,7 @@ ExtractedJoinConditions extractActionsForJoinCondition(
         filter_dag.removeUnusedActions(/*allow_remove_inputs=*/false);
     }
 
-    return { std::move(result), std::move(spatial_parts), trivial_filter };
+    return { std::move(result), trivial_filter };
 }
 
 }
@@ -646,7 +589,7 @@ size_t tryMergeFilterIntoJoinCondition(QueryPlan::Node * parent_node, QueryPlan:
     const bool extract_spatial_predicate = join_settings.use_spatial_index_in_join && join_settings.allow_block_nested_loop_join
         && (kind == JoinKind::Cross || kind == JoinKind::Comma) && join_operator.expression.empty();
 
-    auto [join_predicates, spatial_predicates, trivial_filter] = extractActionsForJoinCondition(
+    auto [join_predicates, trivial_filter] = extractActionsForJoinCondition(
         filter_dag,
         filter_step->getFilterColumnName(),
         left_stream_available_columns,
@@ -655,19 +598,15 @@ size_t tryMergeFilterIntoJoinCondition(QueryPlan::Node * parent_node, QueryPlan:
         std::move(join_condition_names),
         extract_spatial_predicate);
 
-    if (join_predicates.empty() && spatial_predicates.empty())
+    if (join_predicates.empty())
         return 0;
 
     for (auto && predicate : join_predicates)
+    {
         join_step->addConditions(std::move(predicate));
+    }
 
-    for (auto && predicate : spatial_predicates)
-        join_step->addSpatialCondition(std::move(predicate));
-
-    /// Equality predicates upgrade CROSS→INNER immediately.
-    /// Spatial predicates leave kind as-is; buildPhysicalJoinImpl will upgrade it
-    /// once it finds the spatial predicate in residual_filter.
-    if (!join_predicates.empty() && (kind == JoinKind::Cross || kind == JoinKind::Comma))
+    if (kind == JoinKind::Cross || kind == JoinKind::Comma)
         join_operator.kind = JoinKind::Inner;
 
     /// Remove FilterStep if filter expression is always true

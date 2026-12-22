@@ -1,5 +1,5 @@
 -- The right side of a spatial join can be the output of another join, whose columns arrive as
--- ColumnReplicated when rows repeat. The R-tree join used to read them as plain String columns.
+-- ColumnReplicated when rows repeat. They used to be read as plain `String` columns.
 
 DROP TABLE IF EXISTS rtree_repl_pts;
 DROP TABLE IF EXISTS rtree_repl_polys;
@@ -30,14 +30,14 @@ INSERT INTO rtree_repl_copies SELECT id, number FROM rtree_repl_pts, numbers(3);
 SET enable_lazy_columns_replication = 1, query_plan_join_swap_table = 0;
 
 SELECT count() FROM (
-    EXPLAIN SELECT p.id, t.id, t.copy FROM rtree_repl_polys p
+    EXPLAIN actions = 1 SELECT p.id, t.id, t.copy FROM rtree_repl_polys p
     JOIN (SELECT pts.id AS id, pts.wkb AS wkb, c.copy AS copy FROM rtree_repl_pts pts JOIN rtree_repl_copies c ON pts.id = c.id) t
-    ON pointInPolygon(readWKBPoint(t.wkb), readWKB(assumeNotNull(p.wkb)))
-) WHERE explain LIKE '%Algorithm: SpatialRTreeJoin%';
+    ON pointInPolygon(readWKBPoint(t.wkb), readWKBPolygon(assumeNotNull(p.wkb)))
+) WHERE explain LIKE '%Spatial index%';
 
 SELECT p.id, t.id, t.copy FROM rtree_repl_polys p
 JOIN (SELECT pts.id AS id, pts.wkb AS wkb, c.copy AS copy FROM rtree_repl_pts pts JOIN rtree_repl_copies c ON pts.id = c.id) t
-ON pointInPolygon(readWKBPoint(t.wkb), readWKB(assumeNotNull(p.wkb)))
+ON pointInPolygon(readWKBPoint(t.wkb), readWKBPolygon(assumeNotNull(p.wkb)))
 ORDER BY t.id, t.copy;
 
 

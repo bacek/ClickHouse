@@ -19,7 +19,7 @@ INSERT INTO sjr_zones SELECT number,
     wkb([[(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1), (x, y)]]::Polygon)
 FROM (SELECT number, toFloat64(number % 10) AS x, toFloat64(intDiv(number, 10)) AS y FROM numbers(100));
 
-SELECT trim(explain) NOT LIKE '%SpatialRTreeJoin%' AS hash_join_on_top FROM (
+SELECT trim(explain) LIKE '%HashJoin%' AS hash_join_on_top FROM (
     EXPLAIN SELECT count()
     FROM (SELECT t.tripkey AS k, z.zonekey AS pz FROM sjr_zones z JOIN sjr_trips t
           ON pointInPolygon(readWKBPoint(t.pickup), readWKBPolygon(z.boundary))) p

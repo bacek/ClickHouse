@@ -1,7 +1,5 @@
--- Probe-side bbox extraction (SpatialRTreeJoin::wkbBBox) must agree with the
--- generic WKB scanner on every POINT encoding the probe column can carry:
+-- The bounding boxes of the spatial join index must be right for every encoding of a point:
 -- little/big endian, EWKB Z/M/ZM flag bits, ISO 1001/3001 codes, SRID flag.
--- Expectations were captured from the generic scanner before the POINT fast path.
 
 DROP TABLE IF EXISTS rtree_bbox_pts;
 DROP TABLE IF EXISTS rtree_bbox_polys;

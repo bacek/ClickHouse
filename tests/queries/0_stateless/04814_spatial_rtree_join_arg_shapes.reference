@@ -1,16 +1,18 @@
--- WKB args behind readWKB*/assumeNotNull: SpatialRTreeJoin --
-│  Type: inner | Strictness: all | Algorithm: SpatialRTreeJoin
+-- WKB args behind readWKB*/assumeNotNull --
+│  Spatial index: readWKBPoint(wkb), searched by: readWKBPolygon(assumeNotNull(wkb))
 -- and it returns the right pairs --
 1	10
 2	20
 -- identical to the same predicate as a post-join filter --
 1	10
 2	20
--- native geo columns: no R-tree, no error --
--- and the fallback still answers correctly --
+-- native geo columns --
+│  Spatial index: pt, searched by: poly
+-- and it returns the right pairs --
 1	10
 2	20
--- computed argument: no R-tree, no error --
+-- computed argument --
+│  Spatial index: tuple(plus(`pt.1`, 20._Float64), plus(`pt.2`, 20._Float64)), searched by: poly
 -- shifting by -88 moves point 3 (100 100) into the second polygon --
 3	20
 -- LEFT JOIN over WKB args keeps unmatched left rows --

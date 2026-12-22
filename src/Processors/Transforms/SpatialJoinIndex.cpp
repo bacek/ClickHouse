@@ -273,6 +273,11 @@ UInt32 gridCoordinate(Float64 min, Float64 max, Float64 origin, Float64 scale)
 
 }
 
+std::optional<SpatialBox> tryGetWKBBox(std::string_view wkb)
+{
+    return WKBBoxReader(wkb).read();
+}
+
 bool isIndexableSpatialPredicate(const ActionsDAG::Node & node)
 {
     if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || !node.function_base->isSpatialPredicate()
@@ -331,7 +336,7 @@ static SpatialBoxes computeWKBBoxes(const IColumn & column, bool can_match_witho
     {
         std::optional<SpatialBox> box;
         if (!nullable || !nullable->isNullAt(row))
-            box = WKBBoxReader(strings.getDataAt(row)).read();
+            box = tryGetWKBBox(strings.getDataAt(row));
 
         if (box)
             boxes[row] = enlarge(*box);
