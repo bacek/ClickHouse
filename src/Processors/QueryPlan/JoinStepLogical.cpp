@@ -2033,6 +2033,7 @@ struct SpatialJoinKeys
     JoinActionRef left;
     JoinActionRef right;
     bool can_match_without_box;
+    Float64 margin;
 };
 
 /// Finds a conjunct of the ON condition that a spatial index over the right side can answer.
@@ -2082,7 +2083,8 @@ static std::optional<SpatialJoinKeys> tryExtractSpatialJoinKeys(
         if (std::ranges::any_of(left_names, [&](const auto & name) { return right_names.contains(name); }))
             return {};
 
-        return SpatialJoinKeys{arguments[0], arguments[1], canMatchGeometryWithoutBox(*condition.getNode())};
+        return SpatialJoinKeys{
+            arguments[0], arguments[1], canMatchGeometryWithoutBox(*condition.getNode()), getSpatialMargin(*condition.getNode())};
     }
     return {};
 }
@@ -2883,7 +2885,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
             spatial_key_names.emplace(
                 spatial_join_keys->left.getColumnName(),
                 spatial_join_keys->right.getColumnName(),
-                spatial_join_keys->can_match_without_box);
+                spatial_join_keys->can_match_without_box,
+                spatial_join_keys->margin);
         String bnl_residual_filter_condition_name = residual_filter_condition ? residual_filter_condition.getColumnName() : "";
         constructBlockNestedLoopJoinStep(
             node, std::move(left_dag), std::move(right_dag), std::move(residual_dag),

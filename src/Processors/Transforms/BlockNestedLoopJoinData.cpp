@@ -288,7 +288,7 @@ BlockNestedLoopJoinData::StoreSize BlockNestedLoopJoinData::appendBlock(BuildBlo
         spatial_boxes = computeSpatialBoxes(
             build_block.columns.at(spatial_key->position),
             build_header->getByPosition(spatial_key->position).type,
-            spatial_key->can_match_without_box);
+            *spatial_key);
 
     /// Compressing a block is per-block work with nothing shared in it, and under the store lock it
     /// would serialize the build streams. It has to happen before the lock decides whether the block

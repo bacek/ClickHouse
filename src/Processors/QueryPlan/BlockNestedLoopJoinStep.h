@@ -19,6 +19,8 @@ struct BlockNestedLoopSpatialKeys
     String right;
     /// See `canMatchGeometryWithoutBox`.
     bool can_match_without_box;
+    /// See `getSpatialMargin`.
+    Float64 margin;
 };
 
 /// Joins two data streams by an arbitrary boolean `JOIN ON` condition with a block nested loop:

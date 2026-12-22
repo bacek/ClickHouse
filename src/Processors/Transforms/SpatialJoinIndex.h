@@ -17,12 +17,16 @@ namespace DB
 /// geometries with intersecting bounding boxes, and the boxes of both of its arguments can be computed from the native
 /// geometry columns. An argument type the predicate rejects during execution is not supported, because skipping a pair of
 /// rows by the boxes would hide the exception.
-/// A user-defined function is supported if it is declared a spatial predicate and takes two native geometries.
+/// A user-defined function is supported if it is declared a spatial predicate and its first two arguments are geometries,
+/// native or strings in the WKB format, and if the distance it allows between them, if any, is a constant.
 bool isIndexableSpatialPredicate(const ActionsDAG::Node & node);
 
 /// Whether the spatial predicate can hold for a geometry without a finite bounding box: an empty one, or a point with a
 /// non-finite coordinate. The built-in predicates never do, and nothing is known about the user-defined ones.
 bool canMatchGeometryWithoutBox(const ActionsDAG::Node & node);
+
+/// How far apart the bounding boxes of the arguments of the spatial predicate can be, see `IFunctionBase::getSpatialExpandArg`.
+Float64 getSpatialMargin(const ActionsDAG::Node & node);
 
 /// An axis-aligned bounding box, boundaries included. The default value is empty and intersects nothing.
 struct SpatialBox
@@ -44,20 +48,24 @@ struct SpatialBox
 
 using SpatialBoxes = VectorWithMemoryTracking<SpatialBox>;
 
-/// The bounding box of every row of a native geometry column: a tuple of two numbers, or up to three levels of arrays of
-/// them. The box covers the points of every ring, holes included, and is slightly enlarged, because the predicates compare
-/// coordinates with a tolerance. The box is unbounded for a ring or a polygon with a non-finite coordinate, so that the
-/// predicate itself decides what to do with it. The box of an empty geometry and of a point with a non-finite coordinate is
-/// also unbounded if `can_match_without_box`, and empty otherwise.
-SpatialBoxes computeSpatialBoxes(const ColumnPtr & column, const DataTypePtr & type, bool can_match_without_box);
-
 /// The column of an input of a join with the geometries to match by their bounding boxes.
 struct SpatialKeyColumn
 {
     size_t position;
     /// See `canMatchGeometryWithoutBox`.
     bool can_match_without_box;
+    /// See `getSpatialMargin`. It is enough to enlarge the boxes of one side of the join.
+    Float64 margin = 0;
 };
+
+/// The bounding box of every row of a native geometry column: a tuple of two numbers, or up to three levels of arrays of
+/// them. The box covers the points of every ring, holes included, and is slightly enlarged, because the predicates compare
+/// coordinates with a tolerance. The box is unbounded for a ring or a polygon with a non-finite coordinate, so that the
+/// predicate itself decides what to do with it. The box of an empty geometry and of a point with a non-finite coordinate is
+/// also unbounded if `can_match_without_box`, and empty otherwise.
+/// The column can also consist of strings with geometries in the WKB format. A string that is `NULL` or not in this format,
+/// or that has a non-finite coordinate, is treated as an empty geometry.
+SpatialBoxes computeSpatialBoxes(const ColumnPtr & column, const DataTypePtr & type, const SpatialKeyColumn & key);
 
 /// A static R-tree over the bounding boxes of the build side of a join. The entries are packed in the order of the Hilbert
 /// curve over the centers of the boxes, and every node covers a fixed number of consecutive children.

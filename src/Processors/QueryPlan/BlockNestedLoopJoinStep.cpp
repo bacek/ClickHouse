@@ -296,7 +296,7 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
     std::optional<SpatialKeyColumn> build_spatial_key;
     if (spatial_keys)
     {
-        probe_spatial_key.emplace(probe_pipeline->getHeader().getPositionByName(spatial_keys->left), spatial_keys->can_match_without_box);
+        probe_spatial_key.emplace(probe_pipeline->getHeader().getPositionByName(spatial_keys->left), spatial_keys->can_match_without_box, spatial_keys->margin);
         build_spatial_key.emplace(build_pipeline->getHeader().getPositionByName(spatial_keys->right), spatial_keys->can_match_without_box);
     }
 

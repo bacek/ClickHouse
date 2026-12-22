@@ -1,11 +1,16 @@
 #include <Processors/Transforms/SpatialJoinIndex.h>
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustom.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/IFunction.h>
@@ -14,6 +19,7 @@
 #include <Common/RadixSort.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <base/unaligned.h>
 
 #include <algorithm>
 #include <cmath>
@@ -33,6 +39,10 @@ namespace
 /// The boxes are enlarged by this fraction of the largest coordinate. The predicates compare coordinates with a relative
 /// tolerance of a few `epsilon`; a larger value only adds candidates for the exact check.
 constexpr Float64 BOX_PADDING = 4096 * std::numeric_limits<Float64>::epsilon();
+
+constexpr SpatialBox UNBOUNDED_BOX{
+    -std::numeric_limits<Float64>::infinity(), -std::numeric_limits<Float64>::infinity(),
+    std::numeric_limits<Float64>::infinity(), std::numeric_limits<Float64>::infinity()};
 
 struct NativeGeometryType
 {
@@ -71,6 +81,157 @@ std::optional<NativeGeometryType> tryGetNativeGeometryType(const DataTypePtr & t
     result.has_float64_coordinates = WhichDataType(elements[0]).isFloat64() && WhichDataType(elements[1]).isFloat64();
     return result;
 }
+
+bool isBuiltInSpatialPredicate(const IFunctionBase & function)
+{
+    const auto name = function.getName();
+    return name == "pointInPolygon" || name == "polygonsIntersectCartesian" || name == "polygonsWithinCartesian";
+}
+
+/// A string argument of a user-defined spatial predicate is a geometry in the WKB format.
+bool isWKBType(const DataTypePtr & type)
+{
+    return isString(removeNullable(removeLowCardinality(type)));
+}
+
+/// The distance by which the bounding boxes can be apart, or nothing if it is not known before the join.
+std::optional<Float64> tryGetSpatialMargin(const ActionsDAG::Node & node)
+{
+    const int argument = node.function_base->getSpatialExpandArg();
+    if (argument < 0)
+        return 0.0;
+    if (static_cast<size_t>(argument) >= node.children.size())
+        return {};
+
+    const auto & distance = *node.children[argument];
+    if (distance.type != ActionsDAG::ActionType::COLUMN || !distance.column || distance.column->empty()
+        || !isNativeNumber(distance.result_type))
+        return {};
+
+    const Float64 margin = distance.column->getFloat64(0);
+    if (!std::isfinite(margin))
+        return {};
+    return std::max(margin, 0.0);
+}
+
+/// Computes the bounding box of a geometry in the WKB format, or in EWKB, its extension with `SRID`, without building the
+/// geometry itself.
+class WKBBoxReader
+{
+public:
+    explicit WKBBoxReader(std::string_view data)
+        : position(data.data())
+        , end(data.data() + data.size())
+    {
+    }
+
+    /// Returns nothing for an empty geometry, for non-finite coordinates, and for anything that is not a complete geometry
+    /// of a known type.
+    std::optional<SpatialBox> read()
+    {
+        if (!readGeometry(0) || position != end || !is_finite || box.empty())
+            return {};
+        return box;
+    }
+
+private:
+    /// Only collections nest; the limit protects the stack from malicious data.
+    static constexpr size_t MAX_DEPTH = 32;
+
+    enum GeometryType : UInt32
+    {
+        POINT = 1,
+        LINE_STRING = 2,
+        POLYGON = 3,
+        MULTI_POINT = 4,
+        GEOMETRY_COLLECTION = 7,
+    };
+
+    const char * position;
+    const char * end;
+    std::endian endian = std::endian::little;
+    SpatialBox box;
+    bool is_finite = true;
+
+    template <typename T>
+    bool readNumber(T & value)
+    {
+        if (static_cast<size_t>(end - position) < sizeof(T))
+            return false;
+        value = endian == std::endian::little ? unalignedLoadLittleEndian<T>(position) : unalignedLoadBigEndian<T>(position);
+        position += sizeof(T);
+        return true;
+    }
+
+    bool readPoints(size_t num_points, size_t num_dimensions)
+    {
+        const size_t point_size = num_dimensions * sizeof(Float64);
+        if (static_cast<size_t>(end - position) / point_size < num_points)
+            return false;
+        for (size_t i = 0; i < num_points; ++i, position += point_size)
+        {
+            const char * y_position = position + sizeof(Float64);
+            const bool is_little = endian == std::endian::little;
+            const auto x = is_little ? unalignedLoadLittleEndian<Float64>(position) : unalignedLoadBigEndian<Float64>(position);
+            const auto y = is_little ? unalignedLoadLittleEndian<Float64>(y_position) : unalignedLoadBigEndian<Float64>(y_position);
+            is_finite &= std::isfinite(x) && std::isfinite(y);
+            box.extend({x, y, x, y});
+        }
+        return true;
+    }
+
+    bool readPointSequence(size_t num_dimensions)
+    {
+        UInt32 num_points = 0;
+        return readNumber(num_points) && readPoints(num_points, num_dimensions);
+    }
+
+    bool readGeometry(size_t depth)
+    {
+        if (depth > MAX_DEPTH || position == end)
+            return false;
+
+        const char byte_order = *position++;
+        if (byte_order != 0 && byte_order != 1)
+            return false;
+        endian = byte_order ? std::endian::little : std::endian::big;
+
+        UInt32 type = 0;
+        if (!readNumber(type))
+            return false;
+
+        /// EWKB marks the extra dimensions and the `SRID` with the high bits, and ISO WKB adds thousands to the type.
+        size_t num_dimensions = 2 + ((type & 0x80000000U) != 0) + ((type & 0x40000000U) != 0);
+        const bool has_srid = (type & 0x20000000U) != 0;
+        type &= 0x1FFFFFFFU;
+        if (type >= 1000 && type < 4000)
+        {
+            if (num_dimensions != 2)
+                return false;
+            num_dimensions += type / 1000 == 3 ? 2 : 1;
+            type %= 1000;
+        }
+
+        UInt32 srid = 0;
+        if (has_srid && !readNumber(srid))
+            return false;
+
+        if (type == POINT)
+            return readPoints(1, num_dimensions);
+        if (type == LINE_STRING)
+            return readPointSequence(num_dimensions);
+        if (type < POLYGON || type > GEOMETRY_COLLECTION)
+            return false;
+
+        UInt32 num_parts = 0;
+        if (!readNumber(num_parts))
+            return false;
+        for (UInt32 i = 0; i < num_parts; ++i)
+            if (type == POLYGON ? !readPointSequence(num_dimensions) : !readGeometry(depth + 1))
+                return false;
+        return true;
+    }
+};
 
 SpatialBox enlarge(SpatialBox box)
 {
@@ -114,7 +275,16 @@ UInt32 gridCoordinate(Float64 min, Float64 max, Float64 origin, Float64 scale)
 bool isIndexableSpatialPredicate(const ActionsDAG::Node & node)
 {
     if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || !node.function_base->isSpatialPredicate()
-        || node.children.size() != 2)
+        || node.children.size() < 2)
+        return false;
+
+    /// A user-defined function has checked the types of its arguments already.
+    if (!isBuiltInSpatialPredicate(*node.function_base))
+        return tryGetSpatialMargin(node)
+            && (isWKBType(node.children[0]->result_type) || tryGetNativeGeometryType(node.children[0]->result_type))
+            && (isWKBType(node.children[1]->result_type) || tryGetNativeGeometryType(node.children[1]->result_type));
+
+    if (node.children.size() != 2)
         return false;
 
     const auto left = tryGetNativeGeometryType(node.children[0]->result_type);
@@ -122,22 +292,24 @@ bool isIndexableSpatialPredicate(const ActionsDAG::Node & node)
     if (!left || !right)
         return false;
 
-    const auto name = node.function_base->getName();
-    if (name == "pointInPolygon")
+    if (node.function_base->getName() == "pointInPolygon")
         return left->array_depth == 0 && right->is_areal;
 
     /// These read only `Float64` coordinates and are defined only for areal geometries.
-    if (name == "polygonsIntersectCartesian" || name == "polygonsWithinCartesian")
-        return left->is_areal && left->has_float64_coordinates && right->is_areal && right->has_float64_coordinates;
-
-    /// A user-defined function has checked the types of its arguments already.
-    return true;
+    return left->is_areal && left->has_float64_coordinates && right->is_areal && right->has_float64_coordinates;
 }
 
 bool canMatchGeometryWithoutBox(const ActionsDAG::Node & node)
 {
-    const auto name = node.function_base->getName();
-    return name != "pointInPolygon" && name != "polygonsIntersectCartesian" && name != "polygonsWithinCartesian";
+    return !isBuiltInSpatialPredicate(*node.function_base);
+}
+
+Float64 getSpatialMargin(const ActionsDAG::Node & node)
+{
+    const auto margin = tryGetSpatialMargin(node);
+    if (!margin)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The distance of the spatial predicate {} is not known", node.result_name);
+    return *margin;
 }
 
 void SpatialBox::extend(const SpatialBox & other)
@@ -148,10 +320,32 @@ void SpatialBox::extend(const SpatialBox & other)
     max_y = std::max(max_y, other.max_y);
 }
 
-SpatialBoxes computeSpatialBoxes(const ColumnPtr & column, const DataTypePtr & type, bool can_match_without_box)
+static SpatialBoxes computeWKBBoxes(const IColumn & column, bool can_match_without_box)
+{
+    const auto * nullable = typeid_cast<const ColumnNullable *>(&column);
+    const auto & strings = assert_cast<const ColumnString &>(nullable ? nullable->getNestedColumn() : column);
+
+    SpatialBoxes boxes(strings.size());
+    for (size_t row = 0; row < boxes.size(); ++row)
+    {
+        std::optional<SpatialBox> box;
+        if (!nullable || !nullable->isNullAt(row))
+            box = WKBBoxReader(strings.getDataAt(row)).read();
+
+        if (box)
+            boxes[row] = enlarge(*box);
+        else if (can_match_without_box)
+            boxes[row] = UNBOUNDED_BOX;
+    }
+    return boxes;
+}
+
+static SpatialBoxes computeBoxesWithoutMargin(const ColumnPtr & column, const DataTypePtr & type, bool can_match_without_box)
 {
     const size_t num_rows = column->size();
     const ColumnPtr full_column = recursiveRemoveSparse(column->convertToFullIfWrapped());
+    if (isWKBType(type))
+        return computeWKBBoxes(*full_column->convertToFullColumnIfLowCardinality(), can_match_without_box);
 
     VectorWithMemoryTracking<const ColumnArray *> levels;
     const IColumn * current = full_column.get();
@@ -187,8 +381,6 @@ SpatialBoxes computeSpatialBoxes(const ColumnPtr & column, const DataTypePtr & t
         return row;
     };
 
-    constexpr Float64 infinity = std::numeric_limits<Float64>::infinity();
-
     SpatialBoxes boxes(num_rows);
     size_t begin = 0;
     for (size_t row = 0; row < num_rows; ++row)
@@ -206,9 +398,19 @@ SpatialBoxes computeSpatialBoxes(const ColumnPtr & column, const DataTypePtr & t
         if (begin != end && is_finite)
             boxes[row] = enlarge(box);
         else if (can_match_without_box || (begin != end && !levels.empty()))
-            boxes[row] = {-infinity, -infinity, infinity, infinity};
+            boxes[row] = UNBOUNDED_BOX;
         begin = end;
     }
+    return boxes;
+}
+
+SpatialBoxes computeSpatialBoxes(const ColumnPtr & column, const DataTypePtr & type, const SpatialKeyColumn & key)
+{
+    auto boxes = computeBoxesWithoutMargin(column, type, key.can_match_without_box);
+    if (key.margin > 0)
+        for (auto & box : boxes)
+            if (!box.empty())
+                box = enlarge({box.min_x - key.margin, box.min_y - key.margin, box.max_x + key.margin, box.max_y + key.margin});
     return boxes;
 }
 

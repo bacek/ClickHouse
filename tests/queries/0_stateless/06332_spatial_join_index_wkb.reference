@@ -1,0 +1,52 @@
+bounding boxes of different encodings, and strings without a bounding box, which are never skipped
+collection of point (1, 1)	[0]
+line (1, 1) - (11, 11)	[0,1]
+multipolygon at 11	[1]
+no box: empty line	[0,1]
+no box: empty string	[0,1]
+no box: huge number of points	[0,1]
+no box: not WKB	[0,1]
+no box: point (nan, nan)	[0,1]
+no box: truncated	[0,1]
+no box: unknown type	[0,1]
+point (1, 1)	[0]
+point (1, 1) ISO M = 11	[0]
+point (1, 1) ISO Z = 11	[0]
+point (1, 1) ISO ZM = 11	[0]
+point (1, 1) SRID	[0]
+point (1, 1) Z = 11	[0]
+point (1, 1) big endian	[0]
+the same with the sides swapped
+collection of point (1, 1)	[0]
+line (1, 1) - (11, 11)	[0,1]
+multipolygon at 11	[1]
+no box: empty line	[0,1]
+no box: empty string	[0,1]
+no box: huge number of points	[0,1]
+no box: not WKB	[0,1]
+no box: point (nan, nan)	[0,1]
+no box: truncated	[0,1]
+no box: unknown type	[0,1]
+point (1, 1)	[0]
+point (1, 1) ISO M = 11	[0]
+point (1, 1) ISO Z = 11	[0]
+point (1, 1) ISO ZM = 11	[0]
+point (1, 1) SRID	[0]
+point (1, 1) Z = 11	[0]
+point (1, 1) big endian	[0]
+computed and LowCardinality keys
+0
+1
+0
+NULL never matches
+0	\N
+1	0
+boxes at a distance: (5, 5) is 3 away from the first square and 5 away from the second one
+[]
+[0]
+[0,1]
+a distance that is not a constant
+2
+large and small geometries on the left, candidates in many blocks on the right
+15	16830
+15	16830

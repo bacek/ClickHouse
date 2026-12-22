@@ -365,7 +365,7 @@ void BlockNestedLoopProbeTransform::startProbeChunk(Chunk chunk)
             walk.probe_boxes = computeSpatialBoxes(
                 walk.probe_columns[spatial_key->position],
                 probe_header->getByPosition(spatial_key->position).type,
-                spatial_key->can_match_without_box);
+                *spatial_key);
         }
     }
 }
